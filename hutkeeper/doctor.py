@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from getpass import getuser
 from pathlib import Path
 
-from . import auth, config, projects
+from . import auth, config, outside, projects
 
 OK, BAD, NOTE = "ok", "!!", "--"   # --: works without, but worth knowing
 WAY_IN = 'README, "The way in"'
@@ -139,19 +139,33 @@ def accounts() -> Check:
     return Check(OK, f"{len(auth.accounts())} account(s)")
 
 
-CHECKS: tuple[Callable[[], Check], ...] = (
+def from_outside() -> Check | None:
+    """Files from outside, if it is on: its process and its Tailscale node."""
+    n, where = outside.node(), "Hutkeeper, Admin → Files from outside"
+    if not n.on:
+        return None
+    if projects.act(["systemctl", "--user", "is-active", outside.UNITS[1]])[1].strip() != "active":
+        return Check(BAD, f"Files from outside: {outside.UNITS[1]} does not run", f"journalctl --user -u {outside.UNITS[1]} -n 30")
+    if not n.running:
+        return Check(BAD, "Files from outside: its Tailscale node does not run", "journalctl --user -u hutkeeper-funnel -n 30")
+    if n.state != "Running" or not n.funnel:
+        return Check(BAD, "Files from outside: its Tailscale node is not on the internet yet", where)
+    return Check(OK, f"Files from outside at https://{n.name}")
+
+
+CHECKS: tuple[Callable[[], Check | None], ...] = (
     claude, claude_login,
     lambda: _program("tmux", "tmux", "Remote Control runs in it", BAD, "-V"),
     lambda: _program("git", "git", "projects are git repositories", BAD, "--version"),
     git_author, github,
     lambda: _program("pdftoppm", "poppler-utils", "without it no preview of PDFs", NOTE, "-v"),
-    linger, service, address, accounts)
+    linger, service, address, accounts, from_outside)
 
 
 def run() -> int:
     os.environ["PATH"] = service_path()
     with ThreadPoolExecutor() as pool:
-        found = list(pool.map(lambda check: check(), CHECKS))
+        found = [c for c in pool.map(lambda check: check(), CHECKS) if c]
     for c in found:
         print(f"{c.state}  {c.what}" + (f"\n      {c.fix}" if c.fix else ""))
     bad = sum(c.state == BAD for c in found)

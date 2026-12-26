@@ -7,75 +7,40 @@ root (userspace networking, hutkeeper-funnel.service) and funnels to a
 second Hutkeeper process (hutkeeper-outside.service, outside_web.py) that
 knows only Files and the sign-in.
 
-A browser out there first names an account; if that one may sign in from
-outside (auth.may_outside), it shows a short code, and the request turns up in
-Hutkeeper itself for that account alone - somebody signed in there as it is
-what lets the browser in: no password and no passkey is typed out there.
+A browser out there first names an account and shows a short code. If that
+account exists and may sign in from outside, the request turns up in Hutkeeper
+itself for that account alone - somebody signed in there as it is what lets the
+browser in: no password and no passkey is typed out there. If not, the browser
+sees the very same page and waits in vain: the page is on the internet and
+tells nobody which accounts there are.
+
 The browser then holds a session cookie for that account, with its role. It
 ends with the browser, after SESSION_HOURS at the latest, when ended there or
 under Admin, or as soon as the account loses the right.
 
-State: ~/.config/hutkeeper/outside.json, written under a lock, atomically.
-It keeps only SHA-256 hashes of the browsers' tokens: the file lets nobody in.
+State: outside_requests and outside_sessions in the accounts' database
+(auth.py), tokens only as hashes.
 """
 
-import fcntl
-import hashlib
 import json
 import os
 import re
 import secrets
+import sqlite3
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import config, projects
+from . import auth, config, projects
 
 SESSION_HOURS = 12
 REQUEST_MINUTES = 5
-MAX_WAITING = 5               # sign-in requests at once; more are refused
-MAX_PER_LOGIN = 3             # ... and for one login
+MAX_WAITING = 20              # sign-in requests at once; more are refused
+MAX_PER_LOGIN = 3             # ... for one name
+MAX_PER_ADDRESS = 10          # ... and from one address within auth.Throttle.WINDOW
+TAILSCALED = Path("/usr/sbin/tailscaled")  # as in hutkeeper-funnel.service
 UNITS = ("hutkeeper-funnel.service", "hutkeeper-outside.service")
-_CODE = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 KEY_RE = re.compile(r"^tskey-auth-[A-Za-z0-9-]{10,200}$")
-
-
-def state_file() -> Path:
-    return Path(os.environ.get("HUTKEEPER_OUTSIDE",
-                               Path.home() / ".config/hutkeeper/outside.json"))
-
-
-def _hash(token: str) -> str:
-    return hashlib.sha256(token.encode()).hexdigest()
-
-
-@contextmanager
-def _state(write: bool = True) -> Iterator[dict]:
-    """The state, locked against the other process; written back on exit."""
-    f = state_file()
-    f.parent.mkdir(parents=True, exist_ok=True)
-    with open(f.with_suffix(".lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
-        try:
-            data = json.loads(f.read_text())
-        except (OSError, ValueError):
-            data = {}
-        if not isinstance(data, dict):
-            data = {}
-        data.setdefault("requests", {})
-        data.setdefault("sessions", {})
-        now = time.time()
-        data["requests"] = {k: v for k, v in data["requests"].items()
-                            if now - v.get("created", 0) < REQUEST_MINUTES * 60}
-        data["sessions"] = {k: v for k, v in data["sessions"].items() if v.get("expires", 0) > now}
-        yield data
-        if write:
-            tmp = f.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, indent=2) + "\n")
-            os.chmod(tmp, 0o600)
-            tmp.replace(f)
 
 
 # --- sign-in requests -------------------------------------------------------------
@@ -90,74 +55,90 @@ class Waiting:
     created: float
 
 
-def ask(login: str, ip: str, agent: str) -> tuple[str, str] | None:
-    """A new request to be login: the browser's secret token and the code it
-    shows - or None while too many wait. Whether login may: auth.may_outside."""
-    login = login.strip().lower()
-    with _state() as data:
-        waits = [r for r in data["requests"].values() if r["state"] == "waiting"]
-        if len(waits) >= MAX_WAITING or sum(r.get("login") == login for r in waits) >= MAX_PER_LOGIN:
+def _open() -> float:
+    """Requests from before this moment have ended."""
+    return time.time() - REQUEST_MINUTES * 60
+
+
+# an account that may sign in from outside, right now
+_MAY = "(SELECT name FROM accounts WHERE outside AND NOT blocked)"
+
+
+def ask(name: str, ip: str, agent: str, goal: str = "/files") -> tuple[str, str] | None:
+    """A new request to be name, whoever that is: the browser's secret token and
+    the code it shows - or None while too many wait. goal: where to once in."""
+    name = name.strip().lower()[:64]
+    if auth.throttle.take({f"outside|{ip}": MAX_PER_ADDRESS}):
+        return None
+    with auth.db(write=True) as c:
+        c.execute("DELETE FROM outside_requests WHERE created < ?", (_open(),))
+        n = c.execute("SELECT count(*) AS every, coalesce(sum(name = ?), 0) AS own FROM outside_requests "
+                      "WHERE state = 'waiting'", (name,)).fetchone()
+        if n["every"] >= MAX_WAITING or n["own"] >= MAX_PER_LOGIN:
             return None
-        token = secrets.token_urlsafe(32)
-        code = "".join(secrets.choice(_CODE) for _ in range(6))
-        code = f"{code[:3]}-{code[3:]}"
-        data["requests"][_hash(token)] = {"login": login, "code": code, "ip": ip[:64], "agent": agent[:200],
-                                          "created": time.time(), "state": "waiting"}
+        token, code = secrets.token_urlsafe(32), auth.random_code(2, 3)
+        known = c.execute(f"SELECT 1 FROM accounts WHERE name = ? AND name IN {_MAY}", (name,)).fetchone()
+        c.execute("INSERT INTO outside_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting')",
+                  (auth.hash_token(token), name if known else None, name, code, ip[:64], agent[:200], goal[:2000],
+                   time.time()))
     return token, code
 
 
 def waiting(login: str) -> list[Waiting]:
     """The requests to be login that wait for its answer, newest first."""
-    login = (login or "").strip().lower()
-    with _state(write=False) as data:
-        out = [Waiting(k, v["login"], v["code"], v.get("ip", ""), v.get("agent", ""), v["created"])
-               for k, v in data["requests"].items() if v.get("state") == "waiting" and v.get("login") == login]
-    return sorted(out, key=lambda w: w.created, reverse=True)
+    with auth.db() as c:
+        return [Waiting(r["id"], r["account"], r["code"], r["ip"], r["agent"], r["created"]) for r in c.execute(
+            f"SELECT * FROM outside_requests WHERE account = ? AND account IN {_MAY} AND state = 'waiting' "
+            "AND created >= ? ORDER BY created DESC", ((login or "").strip().lower(), _open()))]
 
 
 def answer(rid: str, allow: bool, login: str) -> bool:
     """login allows or denies one request to be them - nobody else's."""
-    with _state() as data:
-        r = data["requests"].get(rid)
-        if not r or r["state"] != "waiting" or r.get("login") != (login or "").strip().lower():
-            return False
-        r["state"] = "allowed" if allow else "denied"
-    return True
+    with auth.db(write=True) as c:
+        return c.execute("UPDATE outside_requests SET state = ? WHERE id = ? AND account = ? AND state = 'waiting' "
+                         "AND created >= ?", ("allowed" if allow else "denied", rid, (login or "").strip().lower(),
+                                              _open())).rowcount > 0
 
 
-def poll(token: str) -> tuple[str, str]:
-    """What became of a browser's request: (state, session token). Once
-    allowed, the request turns into a session - the token goes to the
+def _request(c: sqlite3.Connection, token: str) -> sqlite3.Row | None:
+    return c.execute("SELECT * FROM outside_requests WHERE id = ? AND created >= ?",
+                     (auth.hash_token(token), _open())).fetchone()
+
+
+def poll(token: str) -> tuple[str, str, str]:
+    """What became of a browser's request: (state, session token, where to).
+    Once allowed, the request turns into a session - the token goes to the
     browser, and only now."""
-    with _state() as data:
-        r = data["requests"].get(_hash(token)) if token else None
+    with auth.db() as c:  # asked every two seconds: look without the write lock
+        r = _request(c, token)
+    if r is None or r["state"] == "waiting":
+        return ("waiting" if r else "gone"), "", ""
+    with auth.db(write=True) as c:
+        r = _request(c, token)
         if r is None:
-            return "gone", ""
-        if r["state"] != "allowed":
-            if r["state"] == "denied":
-                del data["requests"][_hash(token)]
-            return r["state"], ""
-        del data["requests"][_hash(token)]
-        session = secrets.token_urlsafe(32)
-        now = time.time()
-        data["sessions"][_hash(session)] = {"login": r["login"], "ip": r.get("ip", ""), "agent": r.get("agent", ""),
-                                            "created": now, "seen": now, "expires": now + SESSION_HOURS * 3600}
-    return "allowed", session
+            return "gone", "", ""
+        c.execute("DELETE FROM outside_requests WHERE id = ?", (r["id"],))
+        may = c.execute(f"SELECT 1 FROM accounts WHERE name = ? AND name IN {_MAY}", (r["account"],)).fetchone()
+        if r["state"] != "allowed" or not may:
+            return "denied", "", ""
+        session, now = secrets.token_urlsafe(32), time.time()
+        c.execute("DELETE FROM outside_sessions WHERE expires < ?", (now,))
+        c.execute("INSERT INTO outside_sessions VALUES (?, ?, ?, ?, ?, ?, ?)",
+                  (auth.hash_token(session), r["account"], r["ip"], r["agent"], now, now, now + SESSION_HOURS * 3600))
+    return "allowed", session, r["goal"]
 
 
 def withdraw(token: str) -> bool:
     """The browser takes its request back while it waits - gone inside too."""
-    if not token:
-        return False
-    with _state() as data:
-        return data["requests"].pop(_hash(token), None) is not None
+    with auth.db(write=True) as c:
+        return c.execute("DELETE FROM outside_requests WHERE id = ?", (auth.hash_token(token),)).rowcount > 0
 
 
 def request_of(token: str) -> tuple[str, str]:
-    """(code, login) of a browser's request that still waits, else ("", "")."""
-    with _state(write=False) as data:
-        r = data["requests"].get(_hash(token)) if token else None
-    return (r["code"], r["login"]) if r and r["state"] == "waiting" else ("", "")
+    """(code, name) of a browser's request that still waits, else ("", "")."""
+    with auth.db() as c:
+        r = _request(c, token)
+    return (r["code"], r["name"]) if r and r["state"] == "waiting" else ("", "")
 
 
 # --- sessions --------------------------------------------------------------------------
@@ -174,44 +155,38 @@ class Session:
 
 
 def login_of(token: str) -> str | None:
-    """Whose session a cookie is, if it still runs. Notes when it was last
-    seen, at most once a minute."""
+    """Whose session a cookie is, if it still runs and the account still may.
+    Notes when it was last seen, at most once a minute."""
     if not token:
         return None
-    sid, now = _hash(token), time.time()
-    with _state(write=False) as data:
-        s = data["sessions"].get(sid)
-    if s is None:
+    sid, now = auth.hash_token(token), time.time()
+    with auth.db() as c:
+        r = c.execute(f"SELECT account, seen FROM outside_sessions WHERE id = ? AND expires > ? AND account IN {_MAY}",
+                      (sid, now)).fetchone()
+    if r is None:
         return None
-    if now - s.get("seen", 0) > 60:
-        with _state() as data:
-            if sid in data["sessions"]:
-                data["sessions"][sid]["seen"] = now
-    return s["login"]
+    if now - r["seen"] > 60:
+        with auth.db(write=True) as c:
+            c.execute("UPDATE outside_sessions SET seen = ? WHERE id = ?", (now, sid))
+    return r["account"]
 
 
 def sessions(login: str = "") -> list[Session]:
     """The sessions running - all, or login's."""
-    with _state(write=False) as data:
-        out = [Session(k, v["login"], v.get("ip", ""), v.get("agent", ""), v["created"],
-                       v.get("seen", v["created"]), v["expires"]) for k, v in data["sessions"].items()
-               if not login or v["login"] == login.strip().lower()]
-    return sorted(out, key=lambda s: s.created, reverse=True)
+    with auth.db() as c:
+        return [Session(*r) for r in c.execute(
+            "SELECT id, account, ip, agent, created, seen, expires FROM outside_sessions "
+            f"WHERE expires > ? AND account IN {_MAY} AND (? = '' OR account = ?) ORDER BY created DESC",
+            (time.time(), login, login))]
 
 
 def end(sid: str = "", token: str = "", of: str = "") -> bool:
     """Ends one session - by its id (Sign-ins, Admin) or its cookie (Sign out);
     with neither, all of them. of: only if it is that login's (or all of its)."""
-    of = of.strip().lower()
-    with _state() as data:
-        if not sid and not token:
-            keep = {k: v for k, v in data["sessions"].items() if of and v["login"] != of}
-            n, data["sessions"] = len(data["sessions"]) - len(keep), keep
-            return n > 0
-        key = sid or _hash(token)
-        if of and data["sessions"].get(key, {}).get("login") != of:
-            return False
-        return data["sessions"].pop(key, None) is not None
+    sid = sid or (auth.hash_token(token) if token else "")
+    with auth.db(write=True) as c:
+        return c.execute("DELETE FROM outside_sessions WHERE (? = '' OR id = ?) AND (? = '' OR account = ?)",
+                         (sid, sid, of, of)).rowcount > 0
 
 
 # --- the node and the process ----------------------------------------------------------
@@ -256,6 +231,8 @@ def node() -> Node:
 
 def switch(on: bool) -> tuple[bool, str]:
     """Both units on (and kept on after a reboot) or off."""
+    if on and not TAILSCALED.exists():
+        return False, f"Not possible: this needs Tailscale on this machine ({TAILSCALED})."
     ok, out = projects.act(["systemctl", "--user", "enable" if on else "disable", "--now", *UNITS])
     if not ok:
         return False, out

@@ -32,8 +32,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import outside
-
 ROLES = ("owner", "operate", "view")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._@+-]{0,63}$")
 SESSION_DAYS = 30
@@ -43,6 +41,7 @@ MIN_PASSWORD, MAX_PASSWORD = 10, 1000
 _CODE = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 # accounts.joined: when somebody first signed in. links.account NULL: the setup code.
+# outside_*: outside.py; a session out there is no session here, so it has a table of its own.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
   name TEXT PRIMARY KEY, handle TEXT NOT NULL UNIQUE, role TEXT NOT NULL,
@@ -59,7 +58,16 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS links (
   id TEXT PRIMARY KEY, account TEXT REFERENCES accounts(name) ON DELETE CASCADE,
   expires REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS outside_requests (
+  id TEXT PRIMARY KEY, account TEXT REFERENCES accounts(name) ON DELETE CASCADE,
+  name TEXT NOT NULL, code TEXT NOT NULL, ip TEXT NOT NULL, agent TEXT NOT NULL,
+  goal TEXT NOT NULL, created REAL NOT NULL, state TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS outside_sessions (
+  id TEXT PRIMARY KEY, account TEXT NOT NULL REFERENCES accounts(name) ON DELETE CASCADE,
+  ip TEXT NOT NULL, agent TEXT NOT NULL, created REAL NOT NULL, seen REAL NOT NULL,
+  expires REAL NOT NULL);
 """
+VERSION = 2
 
 
 def accounts_file() -> Path:
@@ -67,7 +75,7 @@ def accounts_file() -> Path:
 
 
 @contextmanager
-def _db(write: bool = False) -> Iterator[sqlite3.Connection]:
+def db(write: bool = False) -> Iterator[sqlite3.Connection]:
     """A connection of its own, closed at the end. write: one transaction that
     holds the write lock from the start, so what it checks stays true."""
     f = accounts_file()
@@ -78,9 +86,9 @@ def _db(write: bool = False) -> Iterator[sqlite3.Connection]:
     try:
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA foreign_keys = ON")
-        if not c.execute("PRAGMA user_version").fetchone()[0]:
+        if c.execute("PRAGMA user_version").fetchone()[0] < VERSION:
             c.execute("PRAGMA journal_mode = WAL")
-            c.executescript(SCHEMA + "PRAGMA user_version = 1;")
+            c.executescript(SCHEMA + f"PRAGMA user_version = {VERSION};")
         if not write:
             yield c
             return
@@ -95,7 +103,7 @@ def _db(write: bool = False) -> Iterator[sqlite3.Connection]:
         c.close()
 
 
-def _hash(token: str) -> str:
+def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
@@ -131,12 +139,12 @@ def _account(r: sqlite3.Row) -> Account:
 
 
 def accounts() -> list[Account]:
-    with _db() as c:
+    with db() as c:
         return [_account(r) for r in c.execute(f"{_ACCOUNT} ORDER BY a.name", (time.time(),))]
 
 
 def account(name: str | None) -> Account | None:
-    with _db() as c:
+    with db() as c:
         r = c.execute(f"{_ACCOUNT} WHERE a.name = ?", (time.time(), _norm(name))).fetchone()
     return _account(r) if r else None
 
@@ -145,7 +153,7 @@ def role_of(name: str | None) -> str | None:
     """'owner', 'operate', 'view' or None (no access)."""
     if not name:
         return None
-    with _db() as c:
+    with db() as c:
         r = c.execute("SELECT role FROM accounts WHERE name = ? AND NOT blocked", (_norm(name),)).fetchone()
     return r["role"] if r else None
 
@@ -155,7 +163,7 @@ def can_operate(role: str | None) -> bool:
 
 
 def may_outside(name: str | None) -> bool:
-    with _db() as c:
+    with db() as c:
         return c.execute("SELECT 1 FROM accounts WHERE name = ? AND outside AND NOT blocked",
                          (_norm(name),)).fetchone() is not None
 
@@ -170,7 +178,7 @@ def _other_owner(c: sqlite3.Connection, name: str) -> bool:
 def _change(name: str, sql: str, *values: object, always: bool = False) -> str:
     """Runs sql (its last ? is the name) on one account; what went wrong, or ''.
     always: also on the last owner."""
-    with _db(write=True) as c:
+    with db(write=True) as c:
         r = c.execute("SELECT role FROM accounts WHERE name = ?", (name,)).fetchone()
         if r is None:
             return f"There is no account {name}."
@@ -187,7 +195,7 @@ def create(name: str, role: str) -> tuple[str, str]:
         return "A name has letters, digits and . _ @ + - (at most 64), such as anna or anna@example.com.", ""
     if role not in ROLES:
         return "Unknown role.", ""
-    with _db(write=True) as c:
+    with db(write=True) as c:
         if c.execute("SELECT 1 FROM accounts WHERE name = ?", (name,)).fetchone():
             return f"There is an account {name} already.", ""
         c.execute("INSERT INTO accounts (name, handle, role, created) VALUES (?, ?, ?, ?)",
@@ -209,7 +217,8 @@ def set_outside(name: str, on: bool) -> tuple[bool, str]:
     name = _norm(name)
     bad = _change(name, "UPDATE accounts SET outside = ? WHERE name = ?", int(on), always=True)
     if not bad and not on:
-        outside.end(of=name)
+        with db(write=True) as c:
+            _end_outside(c, name)
     return not bad, bad or f"{name} may {'now' if on else 'no longer'} sign in to Files from outside."
 
 
@@ -225,8 +234,6 @@ def set_blocked(name: str, on: bool) -> tuple[bool, str]:
 def delete(name: str) -> tuple[bool, str]:
     name = _norm(name)
     bad = _change(name, "DELETE FROM accounts WHERE name = ?")
-    if not bad:
-        outside.end(of=name)
     return not bad, bad or f"{name} deleted."
 
 
@@ -236,7 +243,7 @@ def _new_link(c: sqlite3.Connection, name: str) -> str:
     """The account's one open link; an earlier one ends."""
     token = secrets.token_urlsafe(32)
     c.execute("DELETE FROM links WHERE account = ? OR expires < ?", (name, time.time()))
-    c.execute("INSERT INTO links VALUES (?, ?, ?)", (_hash(token), name, time.time() + LINK_HOURS * 3600))
+    c.execute("INSERT INTO links VALUES (?, ?, ?)", (hash_token(token), name, time.time() + LINK_HOURS * 3600))
     return token
 
 
@@ -244,21 +251,20 @@ def reset_access(name: str) -> tuple[str, str]:
     """Passkeys, password and sessions gone, a new link instead: (what went
     wrong, token). Also unblocks. The way back in for somebody locked out."""
     name = _norm(name)
-    with _db(write=True) as c:
+    with db(write=True) as c:
         if not c.execute("UPDATE accounts SET password = NULL, blocked = 0 WHERE name = ?", (name,)).rowcount:
             return f"There is no account {name}.", ""
         c.execute("DELETE FROM passkeys WHERE account = ?", (name,))
         c.execute("DELETE FROM sessions WHERE account = ?", (name,))
-        token = _new_link(c, name)
-    outside.end(of=name)
-    return "", token
+        _end_outside(c, name)
+        return "", _new_link(c, name)
 
 
 def link_account(token: str) -> Account | None:
     """Whose link this is, while it is open."""
-    with _db() as c:
+    with db() as c:
         r = c.execute("SELECT account FROM links WHERE id = ? AND account IS NOT NULL AND expires > ?",
-                      (_hash(token), time.time())).fetchone()
+                      (hash_token(token), time.time())).fetchone()
     a = account(r["account"]) if r else None
     return a if a and not a.blocked else None
 
@@ -266,26 +272,31 @@ def link_account(token: str) -> Account | None:
 def _use_link(c: sqlite3.Connection, token: str) -> str | None:
     """Ends the link inside the caller's transaction: only one can use it."""
     r = c.execute("SELECT l.account FROM links l JOIN accounts a ON a.name = l.account "
-                  "WHERE l.id = ? AND l.expires > ? AND NOT a.blocked", (_hash(token), time.time())).fetchone()
+                  "WHERE l.id = ? AND l.expires > ? AND NOT a.blocked", (hash_token(token), time.time())).fetchone()
     if r is None:
         return None
-    c.execute("DELETE FROM links WHERE id = ?", (_hash(token),))
+    c.execute("DELETE FROM links WHERE id = ?", (hash_token(token),))
     return r["account"]
 
 
 def needs_setup() -> bool:
     """Nobody ever signed in here."""
-    with _db() as c:
+    with db() as c:
         return c.execute("SELECT 1 FROM accounts WHERE joined IS NOT NULL").fetchone() is None
+
+
+def random_code(groups: int, length: int) -> str:
+    """To read off one screen and compare or type on another: no 0/O, 1/I."""
+    return "-".join("".join(secrets.choice(_CODE) for _ in range(length)) for _ in range(groups))
 
 
 def setup_code() -> str:
     """A new code for the setup page, for the terminal; an earlier one ends."""
-    code = "-".join("".join(secrets.choice(_CODE) for _ in range(4)) for _ in range(3))
-    with _db(write=True) as c:
+    code = random_code(3, 4)
+    with db(write=True) as c:
         c.execute("DELETE FROM links WHERE account IS NULL")
         c.execute("INSERT INTO links VALUES (?, NULL, ?)",
-                  (_hash(code.replace("-", "")), time.time() + LINK_HOURS * 3600))
+                  (hash_token(code.replace("-", "")), time.time() + LINK_HOURS * 3600))
     return code
 
 
@@ -298,11 +309,11 @@ def set_up(code: str, name: str, ip: str) -> tuple[str, str]:
         return f"Too many attempts - try again in {wait} minutes.", ""
     if not NAME_RE.match(_norm(name)):
         return create(name, "owner")
-    with _db(write=True) as c:
+    with db(write=True) as c:
         if c.execute("SELECT 1 FROM accounts WHERE joined IS NOT NULL").fetchone():
             return "Hutkeeper is set up already.", ""
         if not c.execute("SELECT 1 FROM links WHERE id = ? AND account IS NULL AND expires > ?",
-                         (_hash(re.sub(r"[\s-]", "", code).upper()), time.time())).fetchone():
+                         (hash_token(re.sub(r"[\s-]", "", code).upper()), time.time())).fetchone():
             return "That is not the code. A new one: hutkeeper setup-code", ""
         c.execute("DELETE FROM accounts")
     bad, token = create(name, "owner")
@@ -381,7 +392,7 @@ def check_password(name: str, password: str, ip: str) -> tuple[bool, str]:
     wait = throttle.take(keys)
     if wait:
         return False, f"Too many attempts - try again in {wait} minutes, or use a passkey."
-    with _db() as c:
+    with db() as c:
         r = c.execute("SELECT password FROM accounts WHERE name = ? AND NOT blocked", (name,)).fetchone()
     stored = r["password"] if r else None
     if not _matches(password[:MAX_PASSWORD], stored or _stored(bytes(16), bytes(32))) or not stored:
@@ -401,14 +412,14 @@ def password_problem(password: str, again: str) -> str:
 def set_password(name: str, password: str, keep: str) -> None:
     """Everywhere else the account is signed out; keep: the session that stays."""
     stored = hash_password(password)
-    with _db(write=True) as c:
+    with db(write=True) as c:
         c.execute("UPDATE accounts SET password = ? WHERE name = ?", (stored, _norm(name)))
     end_sessions(name, but=keep)
 
 
 def drop_password(name: str) -> tuple[bool, str]:
     """Passkeys only from now on."""
-    with _db(write=True) as c:
+    with db(write=True) as c:
         n = c.execute("UPDATE accounts SET password = NULL WHERE name = ? AND EXISTS "
                       "(SELECT 1 FROM passkeys WHERE account = accounts.name)", (_norm(name),)).rowcount
     return (True, "Password switched off.") if n else (False, "Add a passkey first - else you could not sign in.")
@@ -419,7 +430,7 @@ def join_with_password(token: str, password: str) -> str | None:
     if link_account(token) is None:
         return None
     stored = hash_password(password)
-    with _db(write=True) as c:
+    with db(write=True) as c:
         name = _use_link(c, token)
         if name:
             c.execute("UPDATE accounts SET password = ? WHERE name = ?", (stored, name))
@@ -441,14 +452,14 @@ class Passkey:
 
 
 def passkeys(name: str) -> list[Passkey]:
-    with _db() as c:
+    with db() as c:
         return [Passkey(**dict(r)) for r in c.execute("SELECT * FROM passkeys WHERE account = ? ORDER BY created",
                                                       (_norm(name),))]
 
 
 def passkey(pid: str) -> Passkey | None:
     """Of an account that is not blocked."""
-    with _db() as c:
+    with db() as c:
         r = c.execute("SELECT p.* FROM passkeys p JOIN accounts a ON a.name = p.account "
                       "WHERE p.id = ? AND NOT a.blocked", (pid,)).fetchone()
     return Passkey(**dict(r)) if r else None
@@ -461,13 +472,13 @@ def _insert_passkey(c: sqlite3.Connection, name: str, pid: str, label: str, host
 
 
 def add_passkey(name: str, pid: str, label: str, host: str, public_key: bytes) -> None:
-    with _db(write=True) as c:
+    with db(write=True) as c:
         _insert_passkey(c, _norm(name), pid, label, host, public_key)
 
 
 def join_with_passkey(token: str, pid: str, label: str, host: str, public_key: bytes) -> str | None:
     """Uses the link: the account that now has this passkey."""
-    with _db(write=True) as c:
+    with db(write=True) as c:
         name = _use_link(c, token)
         if name:
             _insert_passkey(c, name, pid, label, host, public_key)
@@ -476,13 +487,13 @@ def join_with_passkey(token: str, pid: str, label: str, host: str, public_key: b
 
 
 def passkey_used(pid: str) -> None:
-    with _db(write=True) as c:
+    with db(write=True) as c:
         c.execute("UPDATE passkeys SET used = ? WHERE id = ?", (time.time(), pid))
 
 
 def drop_passkey(name: str, pid: str) -> tuple[bool, str]:
     name = _norm(name)
-    with _db(write=True) as c:
+    with db(write=True) as c:
         left = c.execute("SELECT (SELECT count(*) FROM passkeys WHERE account = a.name AND id != ?) "
                          "+ (password IS NOT NULL) AS n FROM accounts a WHERE name = ?", (pid, name)).fetchone()
         if not left or not left["n"]:
@@ -513,10 +524,10 @@ class Session:
 def start_session(name: str, ip: str, agent: str) -> str:
     """Signs an account in: the token for its cookie."""
     token, now = secrets.token_urlsafe(32), time.time()
-    with _db(write=True) as c:
+    with db(write=True) as c:
         c.execute("DELETE FROM sessions WHERE expires < ?", (now,))
         c.execute("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                  (_hash(token), _norm(name), ip[:64], agent[:300], now, now, now + SESSION_DAYS * 86400, now))
+                  (hash_token(token), _norm(name), ip[:64], agent[:300], now, now, now + SESSION_DAYS * 86400, now))
     return token
 
 
@@ -526,9 +537,9 @@ def session_of(token: str, ip: str = "") -> tuple[Session | None, bool]:
     if not token:
         return None, False
     now = time.time()
-    with _db() as c:
+    with db() as c:
         r = c.execute("SELECT s.* FROM sessions s JOIN accounts a ON a.name = s.account "
-                      "WHERE s.id = ? AND s.expires > ? AND NOT a.blocked", (_hash(token), now)).fetchone()
+                      "WHERE s.id = ? AND s.expires > ? AND NOT a.blocked", (hash_token(token), now)).fetchone()
     if r is None:
         return None, False
     s = Session(**dict(r))
@@ -536,30 +547,36 @@ def session_of(token: str, ip: str = "") -> tuple[Session | None, bool]:
     if renew or now - s.seen > 60:
         s.seen, s.ip = now, ip[:64] or s.ip
         s.expires = now + SESSION_DAYS * 86400 if renew else s.expires
-        with _db(write=True) as c:
+        with db(write=True) as c:
             c.execute("UPDATE sessions SET seen = ?, ip = ?, expires = ? WHERE id = ?", (s.seen, s.ip, s.expires, s.id))
     return s, renew
 
 
 def confirm_session(s: Session) -> None:
     s.confirmed = time.time()
-    with _db(write=True) as c:
+    with db(write=True) as c:
         c.execute("UPDATE sessions SET confirmed = ? WHERE id = ?", (s.confirmed, s.id))
 
 
 def sessions(name: str) -> list[Session]:
-    with _db() as c:
+    with db() as c:
         return [Session(**dict(r)) for r in c.execute(
             "SELECT * FROM sessions WHERE account = ? AND expires > ? ORDER BY seen DESC", (_norm(name), time.time()))]
 
 
 def end_session(sid: str, of: str) -> bool:
-    with _db(write=True) as c:
+    with db(write=True) as c:
         return c.execute("DELETE FROM sessions WHERE id = ? AND account = ?", (sid, _norm(of))).rowcount > 0
 
 
 def end_sessions(name: str, but: str = "") -> None:
     """All of an account's, also those from outside; but: one that stays."""
-    with _db(write=True) as c:
+    with db(write=True) as c:
         c.execute("DELETE FROM sessions WHERE account = ? AND id != ?", (_norm(name), but))
-    outside.end(of=_norm(name))
+        _end_outside(c, _norm(name))
+
+
+def _end_outside(c: sqlite3.Connection, name: str) -> None:
+    """The account's browsers out there, and those that wait to get in."""
+    c.execute("DELETE FROM outside_sessions WHERE account = ?", (name,))
+    c.execute("DELETE FROM outside_requests WHERE account = ?", (name,))

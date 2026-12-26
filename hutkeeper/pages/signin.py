@@ -1,13 +1,11 @@
 """Getting in: sign in and out, set Hutkeeper up, use a one-time link, confirm it is you."""
 
-import re
-
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from .. import auth, config, passkeys
-from .base import OR, PASSKEY_ICON, client_ip, cookie_name, esc, page, session_cookie
+from .base import OR, PASSKEY_ICON, client_ip, cookie_name, esc, page, safe_next, session_cookie
 
 
 def _card(title: str, body: str, status: int = 200) -> HTMLResponse:
@@ -18,11 +16,6 @@ def _card(title: str, body: str, status: int = 200) -> HTMLResponse:
 
 def _error(text: str) -> str:
     return f'<p class="error" role="alert">{esc(text)}</p>' if text else ""
-
-
-def safe_next(url: str) -> str:
-    """Where to after signing in: a path of our own, else the start."""
-    return url if re.fullmatch(r"/(?![/\\])[^\\\s\x00-\x1f]*", url) else "/"
 
 
 def sign_in(request: Request, name: str, response: Response) -> Response:

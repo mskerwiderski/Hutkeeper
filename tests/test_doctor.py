@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from conftest import person
-from hutkeeper import cli, config, doctor, projects
+from hutkeeper import cli, config, doctor, outside, projects
 
 
 @pytest.fixture
@@ -21,6 +21,7 @@ def machine(monkeypatch, tmp_path):
     monkeypatch.setattr(projects, "act", lambda cmd, **kw: (True, said.get(" ".join(cmd[:2]), "")))
     monkeypatch.setattr(projects, "auth_status", lambda: login)
     monkeypatch.setattr(doctor, "probe", lambda base: "")
+    monkeypatch.setattr(outside, "node", lambda: outside.Node(False, False, "", "", False))
     monkeypatch.setattr(cli.Path, "home", lambda: tmp_path)
     monkeypatch.setenv("PATH", "/x")
     monkeypatch.setenv("HUTKEEPER_URL", "https://hut.example.org")
@@ -50,6 +51,17 @@ def test_what_else_can_be_wrong(machine, capsys):
     for text in ("no Remote Control", "enable-linger", "hutkeeper.service is failed", "who commits", "api_key",
                  "hutkeeper setup-code", "4 things to fix"):
         assert text in out, text
+
+
+def test_files_from_outside(machine, monkeypatch):
+    assert doctor.from_outside() is None  # off: nothing to say
+    for node, state in (((True, False, "", "", False), doctor.BAD), ((True, True, "NeedsLogin", "", False), doctor.BAD),
+                        ((True, True, "Running", "files.example.ts.net", False), doctor.BAD),
+                        ((True, True, "Running", "files.example.ts.net", True), doctor.OK)):
+        monkeypatch.setattr(outside, "node", lambda n=node: outside.Node(*n))
+        assert doctor.from_outside().state == state, node
+    machine[0]["systemctl --user"] = "failed\n"
+    assert doctor.from_outside().state == doctor.BAD
 
 
 def test_address(machine, monkeypatch):

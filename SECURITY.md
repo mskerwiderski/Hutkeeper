@@ -37,8 +37,13 @@ Hutkeeper steers Claude Code as your Linux user. So the question is who gets in:
   refuse to show that way.
 
 **Files from outside** is off unless an owner switches it on. It is a process of
-its own that knows only the shared files. A browser out there is let in by
-somebody already signed in to Hutkeeper; no password is typed there.
+its own that has only the pages of the shared files (`hutkeeper/outside_web.py`),
+behind the same gate. A browser out there names an account and shows a code, and
+that account lets it in from Hutkeeper; no password is typed there. The page
+answers the same whether the account exists or not, and limits requests per
+address and name. Such a session counts for the shared files only, has the role
+of its account, and ends with the browser, after 12 hours at the latest, or as
+soon as the account loses the right.
 
 ## What you should do
 

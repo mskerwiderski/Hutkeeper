@@ -78,6 +78,9 @@ def account_page(request: Request) -> HTMLResponse:
             '<form method="post" action="/signout" class="inline" data-native>'
             f'<button class="btn-ghost">Sign out</button></form></div></div><p>{MAY[a.role]}</p>'
             + _passkeys(request, a) + _sessions(request, a)
+            + ('<section class="admin-section"><div class="tablehead"><h2>Files from outside</h2><div class="actions">'
+               '<a class="btn-ghost" href="/signins">Sign-ins</a></div></div><p class="section-note">You may let a '
+               'browser elsewhere into the shared files.</p></section>' if a.outside else "")
             + f'<section class="admin-section">{_password(a)}</section>')
     return page("Account", body, a.name, here="/account", flash=request.query_params.get("msg", ""))
 

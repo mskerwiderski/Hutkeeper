@@ -18,7 +18,7 @@ def person(name: str, role: str, outside: bool = False, confirmed: bool = True) 
     bad, _ = auth.create(name, role)
     assert not bad, bad
     now = time.time()
-    with auth._db(write=True) as c:
+    with auth.db(write=True) as c:
         c.execute("UPDATE accounts SET joined = ?, outside = ?, password = 'scrypt$2$8$1$$' WHERE name = ?",
                   (now, int(outside), name))
         c.execute("DELETE FROM links WHERE account = ?", (name,))
@@ -33,7 +33,6 @@ def accounts(tmp_path, monkeypatch):
     """Never the real accounts: an empty store of its own for every test."""
     f = tmp_path / "accounts.db"
     monkeypatch.setenv("HUTKEEPER_ACCOUNTS", str(f))
-    monkeypatch.setenv("HUTKEEPER_OUTSIDE", str(tmp_path / "outside.json"))
     monkeypatch.setattr(auth, "throttle", auth.Throttle())
     monkeypatch.setattr(auth, "_N", 2)  # scrypt without its cost
     return f

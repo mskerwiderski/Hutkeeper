@@ -12,6 +12,9 @@ Web page that looks after a Linux machine running Claude Code. What it does:
   from a header. A new page is closed by default; a new POST route needs
   `guard` or `owner_action`, and `fresh=True` (or `confirmed`) when it decides
   who gets in. `tests/test_auth.py` walks all routes.
+- **`outside_web.py` is on the internet**: a process of its own with the same
+  gate, other sessions and only the Files pages. Nothing else goes in there, and
+  it tells nobody which accounts exist. `tests/test_outside.py` walks its routes.
 - **Never delete for good.** Projects, files and sessions move to a `.trash`.
 - **Never end Remote Control hard** (`kill`, `tmux kill-server`), only through
   systemd - otherwise a dead environment stays in the Claude app.

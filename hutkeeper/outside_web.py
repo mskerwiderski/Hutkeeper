@@ -3,11 +3,10 @@
 no Remote Control, no trust terminal, no plugins, no admin: what is not
 routed here cannot be reached from out there, whatever a request says.
 
-Gate stands in front of all of it. Who a request is comes from the session
-cookie only: every Tailscale-* header is dropped first, and without a
-session nothing answers but the sign-in and the styles. A session counts only
-while its account may still sign in from outside (Admin); else it ends there.
-Every answer forbids being framed by another page.
+OutsideGate stands in front of all of it: as in gate.py, but with the sessions
+from outside. A session of Hutkeeper itself counts for nothing here, nor the
+other way round, and a session counts only while its account may still sign in
+from outside.
 
 Listens on 127.0.0.1 only (hutkeeper-outside.service); the node
 (config.outside_host) funnels to it.
@@ -23,60 +22,39 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import auth, outside
+from . import outside
+from .gate import Gate
 from .pages import base, files
 from .pages.base import esc
 
-COOKIE, ASKED = "rcf_session", "rcf_signin"
-OPEN = ("/-/signin", "/static/")     # what a browser that is not signed in may reach
-HEADERS = [(b"x-frame-options", b"DENY"), (b"referrer-policy", b"same-origin"),
-           (b"content-security-policy", b"frame-ancestors 'none'")]
+COOKIE, ASKED = "__Host-hutkeeper-files", "__Host-hutkeeper-asked"
 
 
-class Gate:
-    """Pure ASGI, around the whole app."""
+class OutsideGate(Gate):
+    def is_open(self, path: str) -> bool:
+        return path == "/-/signin" or path.startswith(("/-/signin/", "/static/"))
 
-    def __init__(self, app) -> None:
-        self.app = app
+    def door(self) -> str:
+        return "/-/signin"
+
+    def identify(self, request: Request) -> None:
+        request.scope["hutkeeper.login"] = outside.login_of(request.cookies.get(COOKIE, ""))
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] != "http":
-            return await self.app(scope, receive, send)
-        scope["headers"] = [(k, v) for k, v in scope["headers"] if not k.lower().startswith(b"tailscale-")]
-        token = Request(scope).cookies.get(COOKIE, "")
-        login = await run_in_threadpool(outside.login_of, token) if token else None
-        if login and not auth.may_outside(login):  # the right was taken away meanwhile
-            await run_in_threadpool(outside.end, "", token)
-            login = None
-        scope["hutkeeper.outside"] = True
-        scope["hutkeeper.login"] = login
-
-        async def guarded(message) -> None:
-            if message["type"] == "http.response.start":
-                message["headers"] = list(message.get("headers", [])) + HEADERS
-            await send(message)
-
         mark = base.OUTSIDE.set(True)
         try:
-            if login is None and not scope["path"].startswith(OPEN):
-                if scope["method"] in ("GET", "HEAD"):
-                    response = RedirectResponse("/-/signin", status_code=303)
-                else:
-                    response = JSONResponse({"ok": False, "msg": "Signed out - sign in again."}, status_code=401)
-                return await response(scope, receive, guarded)
-            await self.app(scope, receive, guarded)
+            await super().__call__(scope, receive, send)
         finally:
             base.OUTSIDE.reset(mark)
 
 
-def _cookie(response, name: str, value: str, path: str = "/", max_age: int | None = None) -> None:
-    response.set_cookie(name, value, max_age=max_age, path=path, secure=True, httponly=True, samesite="strict")
+def _cookie(response, name: str, value: str, max_age: int | None = None) -> None:
+    """Lax, as in base.session_cookie: a link to a file finds you signed in."""
+    response.set_cookie(name, value, max_age=max_age, path="/", secure=True, httponly=True, samesite="lax")
 
 
-def _client(request: Request) -> str:
-    """The address Tailscale names for the browser, else the connection's."""
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    return forwarded or (request.client.host if request.client else "")
+def _forget(response, name: str) -> None:
+    response.delete_cookie(name, path="/", secure=True, httponly=True, samesite="lax")
 
 
 # Asks every 2 s what became of the request; once allowed the answer brings
@@ -87,8 +65,7 @@ WAIT_JS = """<script>
     try {
       const r = await fetch('/-/signin/wait', {credentials: 'same-origin', cache: 'no-store'});
       const d = await r.json();
-      if (d.state === 'allowed') return location.replace('/files');
-      if (d.state !== 'waiting') return location.reload();
+      if (d.state !== 'waiting') return location.replace(d.to);
     } catch (e) { /* the network blinked: ask again */ }
     setTimeout(poll, 2000);
   }
@@ -105,6 +82,7 @@ def signin_page(request: Request):
     if request.scope.get("hutkeeper.login"):
         return RedirectResponse("/files", status_code=303)
     code, login = outside.request_of(request.cookies.get(ASKED, ""))
+    to = base.safe_next(request.query_params.get("next", ""))
     if code:
         return _signin_page(f"""<h1>Allow this browser</h1>
 <p>Open Hutkeeper as <b>{esc(login)}</b> - on your phone, say - and allow the
@@ -112,7 +90,9 @@ sign-in with this code:</p>
 <p class="signin-code mono">{esc(code)}</p>
 <p class="muted small">Hutkeeper shows it to {esc(login)} alone, on every page while it waits and under
 Sign-ins. Allow it only if the code there is the one here. This page goes on by itself; the request ends
-after {outside.REQUEST_MINUTES} minutes.</p>
+after {outside.REQUEST_MINUTES} minutes. Nothing shows up there? Then there is no such account, or an owner has
+not allowed it to sign in from outside (Admin).</p>
+<noscript><p><a class="btn" href="/-/signin/wait?go=1">Continue</a></p></noscript>
 <form method="post" action="/-/signin/cancel"><button class="btn-ghost">Cancel</button></form>{WAIT_JS}""")
     note = request.query_params.get("msg", "")
     return _signin_page(f"""<h1>Hutkeeper Files</h1>
@@ -120,45 +100,48 @@ after {outside.REQUEST_MINUTES} minutes.</p>
 <p>Name your Hutkeeper account; you then allow this browser on a device where you are signed in
 to Hutkeeper. You stay signed in until the browser closes, {outside.SESSION_HOURS} hours at the
 latest.</p>
-<form method="post" action="/-/signin" class="stack">
+<form method="post" action="/-/signin" class="stack"><input type="hidden" name="next" value="{esc(to)}">
 <label>Account<input name="login" required autocomplete="username" autocapitalize="off"
  spellcheck="false"></label>
 <div class="actions"><button>Ask to sign in</button></div></form>""")
 
 
 async def signin_ask(request: Request):
-    if not base.same_origin(request):
-        return _signin_page("<h1>Refused</h1><p>That did not come from this page.</p>", 403)
-    login = str((await request.form()).get("login", "")).strip().lower()
-    if not auth.may_outside(login):  # no such login, or not from outside: the same answer
-        return RedirectResponse("/-/signin?msg=" + quote(f"{login or 'That account'} may not sign in from "
-                                                         "outside - an owner allows it under Admin."), 303)
-    asked = await run_in_threadpool(outside.ask, login, _client(request), request.headers.get("user-agent", ""))
+    form = await request.form()
+    name, to = str(form.get("login", "")), base.safe_next(str(form.get("next", "")))
+    asked = await run_in_threadpool(outside.ask, name, base.client_ip(request), request.headers.get("user-agent", ""),
+                                    to if to.startswith("/files") else "/files")
     if asked is None:
         return RedirectResponse("/-/signin?msg=" + quote("Too many sign-ins wait already - try again in a "
-                                                             "few minutes."), status_code=303)
+                                                         "few minutes."), status_code=303)
     response = RedirectResponse("/-/signin", status_code=303)
-    _cookie(response, ASKED, asked[0], path="/-/signin", max_age=outside.REQUEST_MINUTES * 60)
+    _cookie(response, ASKED, asked[0], max_age=outside.REQUEST_MINUTES * 60)
     return response
 
 
 async def signin_cancel(request: Request):
-    """Back to naming a login; the request is gone everywhere."""
-    if not base.same_origin(request):
-        return _signin_page("<h1>Refused</h1><p>That did not come from this page.</p>", 403)
+    """Back to naming an account; the request is gone everywhere."""
     await run_in_threadpool(outside.withdraw, request.cookies.get(ASKED, ""))
     response = RedirectResponse("/-/signin", status_code=303)
-    response.delete_cookie(ASKED, path="/-/signin")
+    _forget(response, ASKED)
     return response
 
 
+ENDED = {"denied": "That sign-in was denied.", "gone": "That sign-in has ended - ask again."}
+
+
 async def signin_wait(request: Request):
-    state, session = await run_in_threadpool(outside.poll, request.cookies.get(ASKED, ""))
-    response = JSONResponse({"state": state}, headers={"Cache-Control": "no-store"})
+    """What became of the request - for WAIT_JS, or with ?go as a link without it."""
+    state, session, to = await run_in_threadpool(outside.poll, request.cookies.get(ASKED, ""))
+    if state in ENDED:
+        to = "/-/signin?msg=" + quote(ENDED[state])
+    response = (RedirectResponse(to or "/-/signin", status_code=303) if "go" in request.query_params else
+                JSONResponse({"state": state, "to": to}))
+    response.headers["Cache-Control"] = "no-store"
     if session:
         _cookie(response, COOKIE, session)  # no max-age: it ends with the browser
     if state != "waiting":
-        response.delete_cookie(ASKED, path="/-/signin")
+        _forget(response, ASKED)
     return response
 
 
@@ -171,11 +154,9 @@ def signout_page(request: Request):
 
 
 async def signout(request: Request):
-    if not base.same_origin(request):
-        return base.refused("This action did not come from a Hutkeeper page.", request.scope.get("hutkeeper.login"))
     await run_in_threadpool(outside.end, "", request.cookies.get(COOKIE, ""))
     response = RedirectResponse("/-/signin?msg=" + quote("Signed out."), status_code=303)
-    response.delete_cookie(COOKIE, path="/")
+    _forget(response, COOKIE)
     return response
 
 
@@ -183,7 +164,7 @@ def home(request: Request):
     return RedirectResponse("/files", status_code=303)
 
 
-app = Gate(Starlette(routes=[
+pages = Starlette(routes=[
     Route("/", home),
     Route("/-/signin", signin_page),
     Route("/-/signin", signin_ask, methods=["POST"]),
@@ -203,4 +184,6 @@ app = Gate(Starlette(routes=[
     Route("/files/-/empty", files.files_empty, methods=["POST"]),
     Route("/files/{path:path}", files.file_or_folder),
     Mount("/static", StaticFiles(directory=base.STATIC_DIR), name="static"),
-], exception_handlers={HTTPException: base.http_error, Exception: base.server_error}))
+], exception_handlers={HTTPException: base.http_error, Exception: base.server_error})
+
+app = OutsideGate(pages)

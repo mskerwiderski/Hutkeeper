@@ -4,6 +4,7 @@ import contextvars
 import hashlib
 import html as html_lib
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urlparse
@@ -254,6 +255,11 @@ def session_cookie(request: Request, token: str) -> str:
     age = auth.SESSION_DAYS * 86400 if token else 0
     return (f"{cookie_name(request)}={token}; Max-Age={age}; Path=/; HttpOnly; SameSite=Lax"
             + ("" if _plain(request) else "; Secure"))
+
+
+def safe_next(url: str) -> str:
+    """Where to after signing in: a path of our own, else the start."""
+    return url if re.fullmatch(r"/(?![/\\])[^\\\s\x00-\x1f]*", url) else "/"
 
 
 def back(url: str, msg: str) -> RedirectResponse:

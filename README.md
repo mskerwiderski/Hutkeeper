@@ -119,7 +119,29 @@ git pull && ./install.sh     # running sessions go on
 - Passkeys belong to the host name: after a new address each account needs a new
   one (sign in with the password, or `reset-access`).
 
-In the terminal of the machine:
+### Files from outside
+
+For a computer that cannot reach Hutkeeper, an owner can put the shared files -
+and nothing else - on the internet, through a second, separate Tailscale node with
+[Funnel](https://tailscale.com/kb/1223/funnel). It needs Tailscale on the machine
+(installed; the way in may be another) and runs without root. Once:
+
+1. In the Tailscale admin console switch on MagicDNS and HTTPS certificates
+   (DNS), and add to the policy file (Access controls):
+
+   ```
+   "tagOwners": {"tag:funnel": ["autogroup:admin"]},
+   "nodeAttrs": [{"target": ["tag:funnel"], "attr": ["funnel"]}],
+   ```
+2. Generate an auth key there (Settings → Keys): not reusable, tag `tag:funnel`.
+3. In Hutkeeper: Admin → Files from outside → **Switch on**, then paste the key.
+4. Under Admin tick the accounts that may sign in from outside.
+
+A browser out there names an account and shows a code; that account sees the
+same code in Hutkeeper and allows it. No password is typed out there, and the
+session ends with the browser, after 12 hours at the latest.
+
+### In the terminal of the machine
 
 | Command | does |
 |---|---|

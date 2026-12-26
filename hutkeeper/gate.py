@@ -4,8 +4,8 @@ Who a request is comes from the session cookie only. Without a session
 nothing answers but signing in, setting up, a one-time link and the styles -
 whatever a page itself checks or forgets to. And nothing that is not a plain
 read is taken from anywhere but our own pages: the browser sends the cookie
-along no matter who made it ask. Files from outside have a gate of their own
-(outside_web.py).
+along no matter who made it ask. Files from outside have the same gate with
+other sessions and another door (outside_web.OutsideGate).
 """
 
 from urllib.parse import quote
@@ -24,11 +24,6 @@ HEADERS = [(b"x-frame-options", b"DENY"), (b"referrer-policy", b"same-origin"),
 MAX_OPEN = 64 * 1024      # what somebody not signed in may send: a form or a passkey
 
 
-def is_open(path: str) -> bool:
-    """What a browser that is not signed in may reach."""
-    return path in ("/signin", "/setup") or path.startswith(("/signin/", "/welcome/", "/static/"))
-
-
 def _small(request: Request) -> bool:
     length = request.headers.get("content-length", "0")
     return "transfer-encoding" not in request.headers and length.isdigit() and int(length) <= MAX_OPEN
@@ -38,15 +33,28 @@ class Gate:
     def __init__(self, app) -> None:
         self.app = app
 
+    def is_open(self, path: str) -> bool:
+        """What a browser that is not signed in may reach."""
+        return path in ("/signin", "/setup") or path.startswith(("/signin/", "/welcome/", "/static/"))
+
+    def door(self) -> str:
+        """Where a browser that is not signed in has to go."""
+        return "/setup" if auth.needs_setup() else "/signin"
+
+    def identify(self, request: Request) -> str | None:
+        """Puts into the scope who this is; a Set-Cookie if it wants renewing."""
+        token = request.cookies.get(base.cookie_name(request), "")
+        session, renew = auth.session_of(token, base.client_ip(request))
+        request.scope["hutkeeper.session"] = session
+        request.scope["hutkeeper.login"] = session.account if session else None
+        return base.session_cookie(request, token) if renew else None
+
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         request = Request(scope)
-        token = request.cookies.get(base.cookie_name(request), "")
-        session, renew = await run_in_threadpool(auth.session_of, token, base.client_ip(request))
-        scope["hutkeeper.session"] = session
-        scope["hutkeeper.login"] = session.account if session else None
-        renewed = base.session_cookie(request, token) if renew else None
+        renewed = await run_in_threadpool(self.identify, request)
+        login = scope["hutkeeper.login"]
 
         async def guarded(message) -> None:
             if message["type"] == "http.response.start":
@@ -62,17 +70,17 @@ class Gate:
         response = None
         read = scope["method"] in ("GET", "HEAD")
         if not read and not base.same_origin(request):
-            response = base.refused("This action did not come from a Hutkeeper page.", scope["hutkeeper.login"])
-        elif session is None and not is_open(scope["path"]):
+            response = base.refused("This action did not come from a Hutkeeper page.", login)
+        elif login is None and not self.is_open(scope["path"]):
             if not read:
                 response = base.error_page(None, 401, "Signed out", "Sign in again, then repeat it.")
-            elif auth.needs_setup():
-                response = RedirectResponse("/setup", status_code=303)
             else:
                 query = scope["query_string"].decode("latin-1")
                 here = quote(scope["path"]) + (f"?{query}" if query else "")
-                to = "/signin" + ("" if here == "/" else f"?next={quote(here)}")
+                to = self.door()
+                if here != "/" and to != "/setup":
+                    to += f"?next={quote(here)}"
                 response = RedirectResponse(to, status_code=303)
-        elif session is None and not read and not _small(request):
+        elif login is None and not read and not _small(request):
             response = base.error_page(None, 413, "Too large", "That is more than signing in needs.")
         await (response or self.app)(scope, receive, guarded)

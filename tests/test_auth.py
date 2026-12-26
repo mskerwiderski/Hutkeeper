@@ -87,7 +87,7 @@ def join(client, name="anna", role="view", device=None) -> Device:
 
 
 def stale(name: str) -> None:
-    with auth._db(write=True) as c:
+    with auth.db(write=True) as c:
         c.execute("UPDATE sessions SET confirmed = 0 WHERE account = ?", (name,))
 
 
@@ -314,7 +314,7 @@ def test_password_sign_in(client, owner):
         assert r.status_code == 403 and "Name or password is wrong." in r.text and "set-cookie" not in r.headers
     r = client.post("/signin", data={"name": " Owner@Example.com ", "password": PW, "next": "/files"})
     assert r.status_code == 303 and r.headers["location"] == "/files" and client.get("/admin").status_code == 200
-    with auth._db() as c:
+    with auth.db() as c:
         assert PW not in str([tuple(r) for t in ("accounts", "sessions") for r in c.execute(f"SELECT * FROM {t}")])
 
 
@@ -362,10 +362,10 @@ def test_session_slides_and_ends(owner, monkeypatch):
 
 
 def test_cookie_is_renewed_but_not_over_signing_out(client, owner):
-    with auth._db(write=True) as c:
+    with auth.db(write=True) as c:
         c.execute("UPDATE sessions SET expires = expires - 5 * 86400")
     assert client.get("/account", headers=OWNER).headers["set-cookie"].startswith(f"{COOKIE}=test-")
-    with auth._db(write=True) as c:
+    with auth.db(write=True) as c:
         c.execute("UPDATE sessions SET expires = expires - 5 * 86400")
     r = client.post("/signout", headers=OWNER)
     assert r.headers.get_list("set-cookie") == [f"{COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax; Secure"]

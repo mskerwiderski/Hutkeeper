@@ -260,7 +260,7 @@ RC.page(signal => {
       x.onload = () => {
         let d = {};
         try { d = JSON.parse(x.responseText); } catch (e) {}
-        done(x.status === 200 ? d : {ok: false, msg: d.msg || 'HTTP ' + x.status});
+        done(x.status === 200 ? d : {ok: false, msg: d.msg || (x.status === 401 ? 'signed out - load the page again' : 'HTTP ' + x.status)});
       };
       x.onerror = () => done({ok: false, msg: 'the connection broke off'});
       x.send(item.file);
