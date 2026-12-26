@@ -5,7 +5,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
 from .. import auth, plugins
-from .base import ago, back, denied, esc, flash_of, guard, live, page, who
+from .base import FOLD_ALL, FOLD_SCRIPT, ago, back, denied, esc, flash_of, fold_button, guard, live, page, who
 
 
 # --- plugins ------------------------------------------------------------------
@@ -16,19 +16,21 @@ def plugins_page(request: Request) -> HTMLResponse:
         return denied(login)
     ps = plugins.installed()
     rows = "".join(
-        f'<tr><td class="title"><b>{esc(p.name)}</b>'
+        f'<tr data-name="{esc(p.id)}"><td class="title" data-fold-head>{fold_button(p.name)}<b>{esc(p.name)}</b>'
         + ('' if p.enabled else ' <span class="badge muted">disabled</span>')
         + (f'<div class="small muted about">{esc(p.description)}</div>' if p.description else '') + '</td>'
         f'<td class="muted" data-label="Market">{esc(p.marketplace)}</td>'
-        f'<td class="mono" data-label="Installed">{esc(p.version)}</td>'
+        f'<td class="mono" data-label="Installed">{"–" if p.marketplace == "builtin" else esc(p.version)}</td>'
         f'<td class="mono" data-label="Latest">{esc(p.latest or "–")}</td>'
         f'<td class="state">' + ('<span class="badge warn">update</span>' if p.outdated else
                    '<span class="badge ok">current</span>' if p.latest else
                    # synced: comes with the claude.ai account, Anthropic keeps it current
                    '<span class="badge muted">from account</span>' if p.marketplace == "synced" else
+                   # part of Claude Code itself: no version of its own
+                   '<span class="badge muted">built in</span>' if p.marketplace == "builtin" else
                    '<span class="badge muted">unknown</span>') +
         f'</td><td class="small muted" data-label="Updated">{ago(p.updated)}</td></tr>' for p in ps)
-    table = ('<div class="tablewrap"><table class="cards"><thead><tr><th>Plugin</th><th>Marketplace</th>'
+    table = ('<div class="tablewrap"><table class="cards" data-fold="plugins"><thead><tr><th>Plugin</th><th>Marketplace</th>'
              '<th>Installed</th><th>Latest</th><th></th><th>Updated</th></tr></thead>'
              f'<tbody>{rows}</tbody></table></div>' if ps else
              '<div class="empty">No plugins installed.</div>')
@@ -38,7 +40,6 @@ def plugins_page(request: Request) -> HTMLResponse:
     if auth.can_operate(role):
         n = sum(p.outdated for p in ps)
         buttons = (
-            '<div class="actions">'
             '<form method="post" action="/plugins/refresh" class="inline">'
             '<button class="btn-ghost">Check for updates</button></form>'
             '<form method="post" action="/plugins/update" class="inline" data-confirm="'
@@ -46,11 +47,13 @@ def plugins_page(request: Request) -> HTMLResponse:
             " is at work - idle sessions come back with their history; the others are marked"
             " for a restart.\">"
             f'<button{"" if n else " class=btn-ghost"}>Update all'
-            f'{f" ({n})" if n else ""}</button></form></div>')
-    body = live(f'<div class="tablehead"><h1>Plugins</h1>{buttons}</div>{table}'
+            f'{f" ({n})" if n else ""}</button></form>')
+    if ps:
+        buttons = FOLD_ALL + buttons
+    body = live(f'<div class="tablehead"><h1>Plugins</h1><div class="actions">{buttons}</div></div>{table}'
                 f'<h2>Marketplaces</h2><ul class="plain">{mps}</ul>'
                 '<p class="hint">"Latest" is the version in the local copy of the marketplace - '
-                '"Check for updates" fetches it first.</p>')
+                '"Check for updates" fetches it first.</p>') + FOLD_SCRIPT
     return page("Plugins", body, login, here="/plugins", flash=flash_of(request))
 
 

@@ -365,6 +365,53 @@
     apply();
   });
 
+  // --- folding: each [data-name] in the [data-fold] list by its .fold button or its head,
+  // all at once by [data-fold-all]. Kept per browser: how the switch stands and who differs
+  // from it, so something new follows the switch. Set again after every live morph.
+  RC.fold = () => RC.page(signal => {
+    const find = s => document.querySelector(s);
+    if (!find('[data-fold]')) return;
+    const KEY = 'hutkeeper.fold.' + find('[data-fold]').dataset.fold;
+    let folded = false, differ = new Set();
+    try {
+      const s = JSON.parse(localStorage.getItem(KEY) || '{}');
+      folded = !!s.folded;
+      differ = new Set(s.differ || []);
+    } catch (e) {}
+    const save = () => {
+      try { localStorage.setItem(KEY, JSON.stringify({folded, differ: [...differ]})); } catch (e) {}
+      apply();
+    };
+    const apply = () => {
+      let any = false;
+      document.querySelectorAll('[data-fold] [data-name]').forEach(el => {
+        const f = folded !== differ.has(el.dataset.name), b = el.querySelector('.fold');
+        any = any || f;
+        el.classList.toggle('folded', f);
+        b.hidden = false;
+        b.setAttribute('aria-expanded', String(!f));
+      });
+      const all = find('[data-fold-all]');
+      if (all) { all.checked = !any; all.closest('label').hidden = false; }
+    };
+    document.addEventListener('click', e => {
+      const head = e.target.closest('[data-fold] [data-fold-head]');
+      if (!head || (!e.target.closest('.fold') && e.target.closest('a, button, input, label, select'))) return;
+      if (String(getSelection())) return;  // marking text, not folding
+      const name = head.closest('[data-name]').dataset.name;
+      differ.delete(name) || differ.add(name);
+      save();
+    }, {signal});
+    document.addEventListener('change', e => {
+      if (!e.target.matches('[data-fold-all]')) return;
+      folded = !e.target.checked;
+      differ.clear();
+      save();
+    }, {signal});
+    document.addEventListener('live-swap', apply, {signal});
+    apply();
+  });
+
   // copy to the clipboard: data-copy="text"
   document.addEventListener('click', e => {
     const b = e.target.closest('[data-copy]');

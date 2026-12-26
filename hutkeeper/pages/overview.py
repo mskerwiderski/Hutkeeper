@@ -9,8 +9,8 @@ from starlette.responses import HTMLResponse
 
 from .. import auth, cloud, manage, plugins, projects, transcripts
 from .base import (
-    LIVE_SCRIPT, SEARCH_ICON, ago, back, denied, esc, flash_of, guard, human_size, live_box, machine_mode_text,
-    mode_options, page, who)
+    FOLD_ALL, FOLD_SCRIPT, LIVE_SCRIPT, SEARCH_ICON, ago, back, denied, esc, flash_of, fold_button, guard,
+    human_size, live_box, machine_mode_text, mode_options, page, who)
 
 
 def remote_cell(r: projects.Remote) -> str:
@@ -252,8 +252,9 @@ def _tags(p: projects.Project) -> str:
 def project_card(p: projects.Project, operate: bool, pending: bool) -> str:
     st = _status(p.remote)
     return (f'<article class="pcard {st}" data-name="{esc(p.name.lower())}" data-tags="{_tags(p)}">'
-            f'<div class="pcard-head"><span class="dot {st}" aria-hidden="true"></span>'
-            f'<div class="pcard-name">{project_title(p, operate)}</div>{remote_cell(p.remote)}</div>'
+            f'<div class="pcard-head" data-fold-head><span class="dot {st}" aria-hidden="true"></span>'
+            f'<div class="pcard-name">{project_title(p, operate)}</div>{remote_cell(p.remote)}'
+            f'{fold_button(p.name)}</div>'
             f'<div class="pcard-body">'
             f'<div class="pf"><span class="pf-label">Sessions</span><div>{sessions_cell(p, operate)}</div></div>'
             f'<div class="pf"><span class="pf-label">Git</span><div>{git_cell(p.git)}</div></div>'
@@ -269,7 +270,7 @@ FILTER_BAR = """<div class="filterbar" id="pfilter" role="search">
 <button type="button" class="chip" data-tag="running">Running</button>
 <button type="button" class="chip" data-tag="sessions">With sessions</button>
 <button type="button" class="chip" data-tag="attention">Needs attention</button>
-<button type="button" class="chip" data-tag="changes">Unsaved work</button></div></div>"""
+<button type="button" class="chip" data-tag="changes">Unsaved work</button></div>{fold}</div>"""
 
 
 def overview(request: Request) -> HTMLResponse:
@@ -279,7 +280,7 @@ def overview(request: Request) -> HTMLResponse:
     ps = projects.all_projects()
     operate = auth.can_operate(role)
     changed = plugins.restart_since() if operate else 0
-    cards = (f'<div class="pgrid">{"".join(project_card(p, operate, plugins.needs_restart(p.remote, changed)) for p in ps)}'
+    cards = (f'<div class="pgrid" data-fold="projects">{"".join(project_card(p, operate, plugins.needs_restart(p.remote, changed)) for p in ps)}'
              '</div><div class="empty" id="pfilter-none" hidden>No project matches the filter.</div>'
              if ps else f'<div class="empty">No project folders in {esc(projects.root())}.</div>')
     running = sum(1 for p in ps if p.remote.active)
@@ -301,10 +302,10 @@ def overview(request: Request) -> HTMLResponse:
                 + live_box(f'<p class="subtitle">{sub}</p>', "live-sub") + f'</div>{tools}</div>'
                 + live_box(f'{health_notice(ps, projects.logged_out(), auth.role_of(login) == "owner", projects.expires_in_days(), projects.first_start_open())}'
                            f'{system_card(projects.system(), len(ps), running)}')
-                + (FILTER_BAR.format(icon=SEARCH_ICON) if ps else "")
+                + (FILTER_BAR.format(icon=SEARCH_ICON, fold=FOLD_ALL) if ps else "")
                 + live_box(cards + hint, "live-cards")
                 + f'<p class="hint">Folders in {esc(projects.root())}. {MODE_TEXT} {machine_mode_text()}</p>'
-                + LIVE_SCRIPT + (PROJECTS_JS if operate else "") + "<script>RC.filter()</script>")
+                + LIVE_SCRIPT + (PROJECTS_JS if operate else "") + FOLD_SCRIPT + "<script>RC.filter()</script>")
     return page("Projects", body, login, flash=flash_of(request), full=True)
 
 

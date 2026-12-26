@@ -208,6 +208,18 @@ def live_box(body: str, box: str = "live") -> str:
     return f'<div id="{box}" data-live>{body}</div>'
 
 
+def fold_button(name: str) -> str:
+    """Folds one [data-name] in a [data-fold] list (RC.fold); hidden without JavaScript."""
+    return (f'<button type="button" class="icon fold" aria-expanded="true" aria-label="Details of {esc(name)}" hidden>'
+            '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" '
+            'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>')
+
+
+FOLD_ALL = ('<label class="foldall" hidden><input type="checkbox" role="switch" data-fold-all>'
+            '<span>Expand all</span></label>')
+FOLD_SCRIPT = "<script>RC.fold()</script>"
+
+
 def live(body: str) -> str:
     """One live box and its script. The flash message stays outside."""
     return live_box(body) + LIVE_SCRIPT

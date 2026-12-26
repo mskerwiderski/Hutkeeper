@@ -118,6 +118,24 @@ def test_plugin_descriptions(client, env, monkeypatch):
     assert "Checks &lt;b&gt;every&lt;/b&gt; commit" in text and text.count('about">') == 2
 
 
+def test_built_in_plugins_have_no_version(client, monkeypatch):
+    person("v@example.com", "view")
+    monkeypatch.setattr(projects, "run", lambda *a, **k: json.dumps([{"id": "a@builtin", "version": "unknown"}]))
+    text = client.get("/plugins", headers=as_("v@example.com")).text
+    assert ">built in</span>" in text and "unknown" not in text
+
+
+def test_projects_and_plugins_fold(client, monkeypatch):
+    """The arrows and the switch show only once the script has found them."""
+    monkeypatch.setattr(projects, "run", lambda *a, **k: json.dumps([{"id": "a@m", "version": "1"}]))
+    person("v@example.com", "view")
+    for url, group in (("/", "projects"), ("/plugins", "plugins")):
+        text = client.get(url, headers=as_("v@example.com")).text
+        assert f'data-fold="{group}"' in text and "RC.fold()" in text
+        assert text.count("data-fold-all") == 1 and '<label class="foldall" hidden>' in text
+        assert text.count('class="icon fold"') == text.count("data-fold-head") == text.count("data-name=") > 0
+
+
 def test_last_plugin_change():
     t = datetime(2026, 10, 8, tzinfo=timezone.utc)
     ps = [plugins.Plugin("a@m", "a", "m", "1", "1", True, t),
