@@ -29,6 +29,8 @@ step "Install"
 grep -q '^ok  Hutkeeper answers at' install.log || fail "doctor does not reach it"
 grep -q '^HUTKEEPER_URL=http://localhost:8790$' ~/.config/hutkeeper/config.env || fail "address not set"
 grep -q "$base/files/" ~/.claude/CLAUDE.md || fail "CLAUDE.md"
+~/.local/bin/hutkeeper doctor && fail "doctor misses that Claude was never started in a terminal"
+echo '{"hasCompletedOnboarding": true}' > ~/.claude.json
 ~/.local/bin/hutkeeper doctor || fail "doctor finds something missing"
 
 step "The first account"
@@ -42,7 +44,7 @@ web "$base/" | grep -q 'New project' || fail "not signed in"
 step "A project with Remote Control"
 web -o /dev/null -d "name=demo" -d "kind=empty" "$base/new"
 [ -d ~/Projects/demo/.git ] || fail "no project"
-echo "{\"projects\": {\"$HOME/Projects/demo\": {\"hasTrustDialogAccepted\": true}}}" > ~/.claude.json
+echo "{\"hasCompletedOnboarding\": true, \"projects\": {\"$HOME/Projects/demo\": {\"hasTrustDialogAccepted\": true}}}" > ~/.claude.json
 web -o /dev/null -d "action=on" "$base/project/demo/rc"
 systemctl --user is-active hutkeeper-rc@demo || fail "Remote Control does not run"
 sleep 1
