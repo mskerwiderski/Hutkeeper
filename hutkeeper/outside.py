@@ -213,7 +213,7 @@ def switch(on: bool) -> tuple[bool, str]:
         return False, f"HUTKEEPER_OUTSIDE_URL={own} is not an address like https://files.example.com."
     if on and not own and not TAILSCALED.exists():
         return False, (f"Not possible: this needs Tailscale on this machine ({TAILSCALED}), or a reverse proxy of "
-                       "your own and its address in HUTKEEPER_OUTSIDE_URL (README, Files from outside).")
+                       "your own and its address in HUTKEEPER_OUTSIDE_URL (docs/guide.md, Files from outside).")
     if on and own:  # it may still run from before: then the files would be at two addresses
         ok, out = projects.act(["systemctl", "--user", "disable", "--now", UNITS[0]])
         if not ok:

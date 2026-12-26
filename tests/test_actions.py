@@ -262,7 +262,7 @@ def test_set_mode_keeps_the_rest_of_settings_local(env):
     assert not ok and "left alone" in msg and _local(home).read_text() == "{ broken"
 
 
-def test_auto_only_from_ruby(env):
+def test_auto_only_from_the_machine(env):
     """Claude ignores auto (and bypass) from a project's own settings."""
     home, _ = env
     _user_mode(home, "default")
