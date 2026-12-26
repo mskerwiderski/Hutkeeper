@@ -9,7 +9,7 @@ from starlette.responses import HTMLResponse
 
 from .. import auth, config, outside
 from .base import (
-    ago, back, confirm_attr, denied, esc, guard, live, owner_page, page, refused, same_origin, who)
+    ago, back, confirm_attr, denied, esc, live, owner_action, owner_page, page, refused, same_origin, who)
 
 
 def _when(ts: float) -> datetime:
@@ -56,21 +56,21 @@ def _signins_lists(login: str) -> str:
 
 
 def signins_page(request: Request) -> HTMLResponse:
-    """A login's own sign-ins from outside: allow or deny them, end them."""
+    """An account's own sign-ins from outside: allow or deny them, end them."""
     login, role = who(request)
     if role is None:
         return denied(login)
     if not auth.may_outside(login):
-        return refused("Your login may not sign in from outside - the owner allows it under Admin.", login)
+        return refused("Your account may not sign in from outside - an owner allows it under Admin.", login)
     n = outside.node()
     url = f"https://{n.name}" if n.name else f"https://{config.outside_host()}.<tailnet>.ts.net"
     state = "" if n.on else (
-        '<div class="flash flash-error">Files from outside is switched off - the owner switches it on '
+        '<div class="flash flash-error">Files from outside is switched off - an owner switches it on '
         'under Admin.</div>')
     body = ('<div class="tablehead"><h1>Sign-ins from outside</h1><div class="actions">'
             '<a class="btn-ghost" href="/files">Back to files</a></div></div>' + state
             + live(_signins_lists(login))
-            + f'<p class="hint">A computer without Tailscale opens {esc(url)}, names your login and '
+            + f'<p class="hint">A computer elsewhere opens {esc(url)}, names your account and '
             'shows a code. Allow it here only if it is the code '
             'on your own screen - only you see requests to be you. That browser then uses Files as you, '
             f'with your role, until it closes, {outside.SESSION_HOURS} h at the latest, or you end it here.</p>')
@@ -79,7 +79,7 @@ def signins_page(request: Request) -> HTMLResponse:
 
 
 async def _signin_action(request: Request) -> tuple[str | None, object, HTMLResponse | None]:
-    """Any login with access answers its own requests - from our own page."""
+    """Any account answers its own requests - from our own page."""
     login, role = who(request)
     if role is None:
         return login, None, denied(login)
@@ -149,11 +149,11 @@ ephemeral, tag <span class="mono">tag:funnel</span>. Paste it here; it is used o
                               f'<span class="mono">{esc(config.outside_host())}</span>') + '</p>'
             + setup + '<h2>Signed in from outside</h2>'
             + live(_sessions_table(outside.sessions(), "/outside/end", show_login=True))
-            + f'<p class="hint">A computer without Tailscale opens {esc(url or config.outside_host())}, names a '
-            'tailnet login and shows a code. Who may: the logins ticked under Admin, and you. The request '
-            'turns up for that login alone (Sign-ins, and on every page); once allowed, the browser uses '
-            f'Files - nothing else of Hutkeeper - as that login, with its role, until it closes, '
-            f'{outside.SESSION_HOURS} h at the latest, or it is ended here or there. Untick a login and its '
+            + f'<p class="hint">A computer elsewhere opens {esc(url or config.outside_host())}, names an '
+            'account and shows a code. Who may: the accounts ticked under Admin. The request '
+            'turns up for that account alone (Sign-ins, and on every page); once allowed, the browser uses '
+            f'Files - nothing else of Hutkeeper - as that account, with its role, until it closes, '
+            f'{outside.SESSION_HOURS} h at the latest, or it is ended here or there. Untick an account and its '
             'sessions end. The node runs without root (hutkeeper-funnel.service), the pages in '
             f'a process of their own (hutkeeper-outside.service, port {outside.PORT}). Switch off when '
             'nobody needs it.</p>')
@@ -161,17 +161,8 @@ ephemeral, tag <span class="mono">tag:funnel</span>. Paste it here; it is used o
                 flash=request.query_params.get("msg", ""))
 
 
-async def _owner_action(request: Request) -> tuple[str | None, object, HTMLResponse | None]:
-    login, bad = guard(request)
-    if bad:
-        return login, None, bad
-    if auth.role_of(login) != "owner":
-        return login, None, refused("Only the owner lets browsers in from outside.", login)
-    return login, await request.form(), None
-
-
 async def outside_switch(request: Request):
-    login, form, bad = await _owner_action(request)
+    login, form, bad = await owner_action(request, fresh=True)
     if bad:
         return bad
     ok, msg = await run_in_threadpool(outside.switch, form.get("on") == "1")
@@ -179,7 +170,7 @@ async def outside_switch(request: Request):
 
 
 async def outside_connect(request: Request):
-    login, form, bad = await _owner_action(request)
+    login, form, bad = await owner_action(request, fresh=True)
     if bad:
         return bad
     ok, msg = await run_in_threadpool(outside.connect, str(form.get("key", "")))
@@ -187,7 +178,7 @@ async def outside_connect(request: Request):
 
 
 async def outside_funnel(request: Request):
-    login, form, bad = await _owner_action(request)
+    login, form, bad = await owner_action(request, fresh=True)
     if bad:
         return bad
     ok, msg = await run_in_threadpool(outside.funnel_on)
@@ -195,7 +186,7 @@ async def outside_funnel(request: Request):
 
 
 async def outside_end(request: Request):
-    login, form, bad = await _owner_action(request)
+    login, form, bad = await owner_action(request)
     if bad:
         return bad
     if form.get("all") == "1":

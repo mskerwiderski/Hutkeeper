@@ -6,7 +6,12 @@ Web page that looks after a Linux machine running Claude Code. What it does:
 - **This repo is public.** Nothing host-specific or personal: no real host
   names, addresses, logins or names of people, also not in tests and commits.
 - **Keep it simple.** Starlette, HTML from f-strings, no build step. State lives
-  in git, systemd, tmux and the file system.
+  in git, systemd, tmux and the file system; only accounts and their sessions
+  are in a small SQLite file (`auth.py`).
+- **Who a request is comes from the session cookie, through `gate.py`** - never
+  from a header. A new page is closed by default; a new POST route needs
+  `guard` or `owner_action`, and `fresh=True` (or `confirmed`) when it decides
+  who gets in. `tests/test_auth.py` walks all routes.
 - **Never delete for good.** Projects, files and sessions move to a `.trash`.
 - **Never end Remote Control hard** (`kill`, `tmux kill-server`), only through
   systemd - otherwise a dead environment stays in the Claude app.

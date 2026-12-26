@@ -1,17 +1,17 @@
-import json
 import time
 
 import pytest
 from starlette.testclient import TestClient
 
+from conftest import as_, person
 from hutkeeper import auth, outside, outside_web, projects, web
 
 OUT = "https://hutkeeper-files.example.ts.net"
 TAILNET = "https://hut.example.ts.net"
 ME = "owner@example.com"
-OWNER = {"Tailscale-User-Login": ME, "Origin": TAILNET}
-OP = {"Tailscale-User-Login": "op@example.com", "Origin": TAILNET}
-VIEW = {"Tailscale-User-Login": "v@example.com", "Origin": TAILNET}
+OWNER = {**as_(ME), "Origin": TAILNET}
+OP = {**as_("op@example.com"), "Origin": TAILNET}
+VIEW = {**as_("v@example.com"), "Origin": TAILNET}
 
 
 @pytest.fixture
@@ -23,11 +23,10 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("HUTKEEPER_FILES", str(tmp_path / "Files"))
     monkeypatch.setenv("HUTKEEPER_OUTSIDE", str(tmp_path / "outside.json"))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
-    users = tmp_path / "users.json"
-    users.write_text(json.dumps({"users": {"op@example.com": "operate", "v@example.com": "view",
-                                           "no@example.com": "operate"},
-                                 "outside": ["op@example.com", "v@example.com", "gone@example.com"]}))
-    monkeypatch.setenv("HUTKEEPER_USERS", str(users))
+    person(ME, "owner", outside=True)
+    person("op@example.com", "operate", outside=True)
+    person("v@example.com", "view", outside=True)
+    person("no@example.com", "operate")
     calls = []
     monkeypatch.setattr(projects, "run", lambda cmd, **kw: (calls.append(cmd), "")[1])
     monkeypatch.setattr(projects, "act", lambda cmd, **kw: (calls.append(cmd), (True, ""))[1])
@@ -66,17 +65,12 @@ def sign_in(out, tailnet, login=ME, headers=OWNER) -> str:
 # --- who may --------------------------------------------------------------------------
 
 def test_the_right_besides_the_role(env):
-    tmp, _ = env
-    assert auth.outside_logins() == {ME, "op@example.com", "v@example.com"}  # not one without a role
     assert auth.may_outside(" Op@Example.com ") and not auth.may_outside("no@example.com")
     assert auth.set_outside("no@example.com", True)[0] and auth.may_outside("no@example.com")
     assert auth.set_outside("op@example.com", False)[0] and not auth.may_outside("op@example.com")
-    assert not auth.set_outside(ME, False)[0] and auth.may_outside(ME)
     assert not auth.set_outside("x@example.com", True)[0]
-    auth.remove_user("no@example.com")
+    auth.set_blocked("no@example.com", True)
     assert not auth.may_outside("no@example.com")
-    data = json.loads((tmp / "users.json").read_text())
-    assert data["outside"] == ["v@example.com"] and "no@example.com" not in data["users"]
 
 
 # --- the state ------------------------------------------------------------------------
@@ -143,7 +137,7 @@ def test_connect_keeps_the_key_out_of_messages(env, monkeypatch):
 # --- the outside process ----------------------------------------------------------------
 
 def test_nothing_without_a_session_and_no_header_counts(out):
-    owner = {"Tailscale-User-Login": ME, "Origin": OUT}
+    owner = {**as_(ME), "Origin": OUT}
     for url in ("/files", "/files/A/report.pdf", "/files/-/trash", "/"):
         r = out.get(url, headers=owner, follow_redirects=False)
         assert r.status_code == 303 and r.headers["location"] in ("/-/signin", "/files"), url
@@ -207,7 +201,7 @@ def test_a_view_login_out_there_only_looks(out, tailnet, env):
 def test_taking_the_right_away_ends_the_session(out, tailnet):
     sign_in(out, tailnet, "op@example.com", OP)
     assert out.get("/files/A", follow_redirects=False).status_code == 200
-    r = tailnet.post("/admin/outside", data={"login": "op@example.com"}, headers=OWNER, follow_redirects=False)
+    r = tailnet.post("/admin/account/outside", data={"name": "op@example.com"}, headers=OWNER, follow_redirects=False)
     assert r.status_code == 303 and not auth.may_outside("op@example.com")
     assert out.get("/files/A", follow_redirects=False).status_code == 303 and outside.sessions() == []
 
@@ -233,7 +227,7 @@ def test_a_request_shows_for_its_login_alone(out, tailnet):
         tailnet.post("/signins/allow", data={"id": w.id}, headers=other)
     assert w.code not in tailnet.get("/outside", headers=OWNER).text
     assert outside.waiting("op@example.com")  # neither of them could let it in
-    no = {"Tailscale-User-Login": "no@example.com", "Origin": TAILNET}
+    no = {**as_("no@example.com"), "Origin": TAILNET}
     assert tailnet.get("/signins", headers=no).status_code == 403
     assert tailnet.post("/signins/allow", data={"id": w.id},
                         headers={**OP, "Origin": "https://evil.example"}).status_code == 403
@@ -243,8 +237,8 @@ def test_a_request_shows_for_its_login_alone(out, tailnet):
 def test_admin_ticks_and_owner_ends_any_session(out, tailnet, env):
     _, calls = env
     page = tailnet.get("/admin", headers=OWNER).text
-    assert page.count('action="/admin/outside"') == 3 and page.count(" checked ") == 2
-    assert tailnet.post("/admin/outside", data={"login": "no@example.com", "on": "1"}, headers=OP).status_code == 403
+    assert page.count('action="/admin/account/outside"') == 4 and page.count(" checked ") == 3
+    assert tailnet.post("/admin/account/outside", data={"name": "no@example.com", "on": "1"}, headers=OP).status_code == 403
     sign_in(out, tailnet, "op@example.com", OP)
     page = tailnet.get("/outside", headers=OWNER).text
     assert "op@example.com" in page and "Signed in from outside" in page

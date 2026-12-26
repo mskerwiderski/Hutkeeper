@@ -134,6 +134,16 @@ input.vh { position:absolute; width:1px; height:1px; padding:0; margin:0; border
 .msg-text { white-space:pre-wrap; overflow-wrap:anywhere; font-size:.92rem; line-height:1.5; }
 
 /* files from outside: the code a browser shows while it waits to be let in */
+html:not(.js) [data-passkey], html:not(.js) [data-passkey] ~ .or, html:not(.js) [data-passkey] + p { display:none; }
+.card .mono { overflow-wrap:anywhere; }
+.card.signin { margin-left:auto; margin-right:auto; }
+.card.signin > button, .card.signin form > button { width:100%; justify-content:center; }
+.card.signin > form { margin:0; }
+.card.signin .actions { margin-top:.2rem; }
+.card.signin input[readonly] { font-size:.8rem; }
+svg.pk { width:1.15rem; height:1.15rem; margin-right:.5rem; vertical-align:-.2rem; }
+.or { display:flex; align-items:center; gap:.8rem; margin:1.1rem 0; color:var(--muted); font-size:.82rem; }
+.or::before, .or::after { content:""; flex:1; border-top:1px solid var(--line); }
 .signin-code { font-size:2.2rem; font-weight:700; letter-spacing:.12em; margin:.4rem 0 .8rem; }
 b.code { letter-spacing:.06em; }
 

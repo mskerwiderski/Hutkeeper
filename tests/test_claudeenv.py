@@ -3,10 +3,11 @@ import os
 import pytest
 from starlette.testclient import TestClient
 
-from hutkeeper import auth, claudeenv, plugins, projects, web
+from conftest import as_, person
+from hutkeeper import claudeenv, plugins, projects, web
 
 ORIGIN = {"Origin": "http://testserver"}
-OWNER = {"Tailscale-User-Login": "owner@example.com", **ORIGIN}
+OWNER = {**as_("owner@example.com"), **ORIGIN}
 
 
 def test_no_file_means_machine_zone(claude_env):
@@ -52,7 +53,7 @@ def test_zone_change_marks_running_projects(claude_env, monkeypatch):
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("HUTKEEPER_USERS", str(tmp_path / "users.json"))
+    person("owner@example.com", "owner", outside=True)
     monkeypatch.setattr(plugins, "installed", lambda: [])
     return TestClient(web.app)
 
@@ -66,10 +67,10 @@ def test_owner_sets_zone_on_admin_page(client, claude_env):
 
 
 def test_only_owner_sets_zone(client, claude_env):
-    auth.set_user("op@example.com", "operate")
+    person("op@example.com", "operate")
     r = client.post("/admin/timezone", data={"zone": "Asia/Tokyo"},
-                    headers={"Tailscale-User-Login": "op@example.com", **ORIGIN})
+                    headers={**as_("op@example.com"), **ORIGIN})
     assert r.status_code == 403 and claudeenv.zone() is None
     r = client.post("/admin/timezone", data={"zone": "Asia/Tokyo"},
-                    headers={"Tailscale-User-Login": "owner@example.com"})  # no Origin
+                    headers={**as_("owner@example.com")})  # no Origin
     assert r.status_code == 403 and claudeenv.zone() is None

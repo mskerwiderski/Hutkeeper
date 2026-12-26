@@ -11,6 +11,9 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from . import projects
+from .gate import Gate
+from .pages.account import (
+    account_page, passkey_delete, passkey_make, passkey_new, password_off, password_set, session_end)
 from .pages.base import STATIC_DIR, http_error, server_error
 from .pages.overview import overview, project_mode, remote_control
 from .pages.setup import (
@@ -25,10 +28,13 @@ from .pages.files import (
     files_trash_page, files_trashed, files_upload, files_zip)
 from .pages.admin import (
     admin_login_cancel, admin_login_code, admin_login_page, admin_login_screen, admin_login_start,
-    admin_outside, admin_page, admin_reconnect, admin_remove, admin_set, admin_timezone)
+    account_action, admin_page, admin_reconnect, admin_timezone)
 from .pages.outside import (
     outside_connect, outside_end, outside_funnel, outside_page, outside_switch, signins_answer,
     signins_end, signins_page)
+from .pages.signin import (
+    confirm_passkey, setup, setup_page, signin_page, signin_passkey, signin_password, signout, welcome_page,
+    welcome_passkey, welcome_password)
 
 
 async def sync_sessions() -> None:
@@ -59,10 +65,26 @@ async def lifespan(app: Starlette):
     yield
     task.cancel()
 
-app = Starlette(lifespan=lifespan, routes=[
+pages = Starlette(lifespan=lifespan, routes=[
+    Route("/signin", signin_page),
+    Route("/signin", signin_password, methods=["POST"]),
+    Route("/signin/passkey/{step}", signin_passkey, methods=["POST"]),
+    Route("/signout", signout, methods=["POST"]),
+    Route("/setup", setup_page),
+    Route("/setup", setup, methods=["POST"]),
+    Route("/welcome/{token}", welcome_page),
+    Route("/welcome/{token}", welcome_password, methods=["POST"]),
+    Route("/welcome/{token}/passkey/{step}", welcome_passkey, methods=["POST"]),
+    Route("/confirm/passkey/{step}", confirm_passkey, methods=["POST"]),
+    Route("/account", account_page),
+    Route("/account/passkey/new", passkey_new, methods=["POST"]),
+    Route("/account/passkey/delete", passkey_delete, methods=["POST"]),
+    Route("/account/passkey/{step}", passkey_make, methods=["POST"]),
+    Route("/account/password", password_set, methods=["POST"]),
+    Route("/account/password/off", password_off, methods=["POST"]),
+    Route("/account/session/end", session_end, methods=["POST"]),
     Route("/admin", admin_page),
-    Route("/admin/set", admin_set, methods=["POST"]),
-    Route("/admin/remove", admin_remove, methods=["POST"]),
+    Route("/admin/account/{action}", account_action, methods=["POST"]),
     Route("/admin/timezone", admin_timezone, methods=["POST"]),
     Route("/admin/reconnect", admin_reconnect, methods=["POST"]),
     Route("/admin/login", admin_login_page),
@@ -79,7 +101,6 @@ app = Starlette(lifespan=lifespan, routes=[
     Route("/signins/allow", signins_answer, methods=["POST"]),
     Route("/signins/deny", signins_answer, methods=["POST"]),
     Route("/signins/end", signins_end, methods=["POST"]),
-    Route("/admin/outside", admin_outside, methods=["POST"]),
     Route("/", overview),
     Route("/project/{name}/rc", remote_control, methods=["POST"]),
     Route("/project/{name}/mode", project_mode, methods=["POST"]),
@@ -119,3 +140,5 @@ app = Starlette(lifespan=lifespan, routes=[
     Route("/files/{path:path}", file_or_folder),
     Mount("/static", StaticFiles(directory=STATIC_DIR), name="static"),
 ], exception_handlers={HTTPException: http_error, Exception: server_error})
+
+app = Gate(pages)

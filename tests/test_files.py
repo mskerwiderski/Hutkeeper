@@ -1,5 +1,4 @@
 import io
-import json
 import os
 import shutil
 import zipfile
@@ -7,11 +6,12 @@ import zipfile
 import pytest
 from starlette.testclient import TestClient
 
+from conftest import as_, person
 from hutkeeper import files, web
 
 HOST = "https://hut.example.ts.net"
-OWNER = {"Tailscale-User-Login": "owner@example.com", "Origin": HOST}
-VIEWER = {"Tailscale-User-Login": "v@example.com", "Origin": HOST}
+OWNER = {**as_("owner@example.com"), "Origin": HOST}
+VIEWER = {**as_("v@example.com"), "Origin": HOST}
 
 
 @pytest.fixture
@@ -31,9 +31,8 @@ def fs(tmp_path, monkeypatch):
     (root / "Linked").symlink_to(tmp_path)
     monkeypatch.setenv("HUTKEEPER_ROOT", str(tmp_path / "Projects"))
     monkeypatch.setenv("HUTKEEPER_FILES", str(root))
-    users = tmp_path / "users.json"
-    users.write_text(json.dumps({"users": {"v@example.com": "view"}}))
-    monkeypatch.setenv("HUTKEEPER_USERS", str(users))
+    person("owner@example.com", "owner", outside=True)
+    person("v@example.com", "view")
     return root
 
 
@@ -84,14 +83,14 @@ def test_pages_root_folder_search(client, fs):
 
 
 def test_viewer_sees_but_does_not_change(client, fs):
-    viewer = {"Tailscale-User-Login": "v@example.com"}
+    viewer = {**as_("v@example.com")}
     text = client.get("/files/A", headers=viewer).text
     assert 'id="up"' not in text and 'data-rename="' not in text and 'action="/files/-/delete"' not in text
     assert 'id="up-project"' not in client.get("/files", headers=viewer).text
     assert client.get("/files/A/report.pdf", headers=viewer).status_code == 200
-    for h in ({"Tailscale-User-Login": "x@example.com"}, {}):
-        r = client.get("/files/A/report.pdf", headers=h)
-        assert r.status_code == 403 and not r.content.startswith(b"%PDF")
+    for h in (as_("x@example.com"), {}):
+        r = client.get("/files/A/report.pdf", headers=h, follow_redirects=False)
+        assert r.status_code == 303 and not r.content.startswith(b"%PDF")
     for url, data in (("/files/-/delete", {"f": "A/report.pdf"}), ("/files/-/rename", {"f": "A/report.pdf",
                       "name": "x.pdf"}), ("/files/-/empty", {})):
         assert client.post(url, data=data, headers=VIEWER).status_code == 403
@@ -203,7 +202,7 @@ def test_trash_page_view_restore_empty(client, fs):
     files.delete(["A/report.pdf", "A/Docs"])
     pdf = next(t for t in files.trashed() if t.name == "report.pdf")
     url = f"/files/-/trash/A/{pdf.stamp}"
-    text = client.get("/files/-/trash", headers={"Tailscale-User-Login": "v@example.com"}).text
+    text = client.get("/files/-/trash", headers={**as_("v@example.com")}).text
     assert url + "?view" in text and "<b>Docs/</b>" in text and "A/Docs" not in text
     assert 'action="/files/-/restore"' not in text
     r = client.get(url + "?view", headers=OWNER)
@@ -302,5 +301,5 @@ def test_new_folder(client, fs):
                       ("A/report.pdf", "x"), ("A/key", "x"), ("Linked", "x"), ("A/missing", "x")):
         assert not files.make_folder(rel, name)[0], (rel, name)
     assert client.post("/files/-/mkdir", data={"dir": "A", "name": "x"}, headers=VIEWER).status_code == 403
-    assert 'data-mkdir="' not in client.get("/files/A", headers={"Tailscale-User-Login": "v@example.com"}).text
+    assert 'data-mkdir="' not in client.get("/files/A", headers={**as_("v@example.com")}).text
     assert not (fs / "A/x").exists()

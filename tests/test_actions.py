@@ -8,10 +8,11 @@ from types import SimpleNamespace
 import pytest
 from starlette.testclient import TestClient
 
+from conftest import as_, person
 from hutkeeper import manage, plugins, projects, web
 from hutkeeper.pages import overview
 
-OWNER = {"Tailscale-User-Login": "owner@example.com"}
+OWNER = {**as_("owner@example.com")}
 HOST = "hut.example.ts.net"
 
 
@@ -26,7 +27,7 @@ def env(tmp_path, monkeypatch):
         str(home / "Projects/B"): {"hasTrustDialogAccepted": False}}}))
     monkeypatch.setattr(projects.Path, "home", lambda: home)
     monkeypatch.setenv("HUTKEEPER_ROOT", str(home / "Projects"))
-    monkeypatch.setenv("HUTKEEPER_USERS", str(tmp_path / "users.json"))
+    person("owner@example.com", "owner", outside=True)
     calls = []
     monkeypatch.setattr(projects, "act", lambda cmd, **kw: (calls.append(cmd), (True, ""))[1])
     return home, calls
@@ -72,9 +73,9 @@ def test_post_from_other_site_is_refused(client, env):
 
 
 def test_viewer_may_not_act(client, env, tmp_path):
-    (tmp_path / "users.json").write_text(json.dumps({"users": {"v@example.com": "view"}}))
+    person("v@example.com", "view")
     r = client.post("/project/A/rc", data={"action": "off"},
-                    headers={"Tailscale-User-Login": "v@example.com", "Origin": f"https://{HOST}"})
+                    headers={**as_("v@example.com"), "Origin": f"https://{HOST}"})
     assert r.status_code == 403 and "only look" in r.text
     assert env[1] == []
 
@@ -130,8 +131,8 @@ def test_trust_key_needs_own_page_and_operator(client, env, tmp_path):
     r = client.post("/project/B/trust/key", data={"key": "y"},
                     headers={**OWNER, "Origin": "https://evil.example"})
     assert r.status_code == 403 and calls == []
-    (tmp_path / "users.json").write_text(json.dumps({"users": {"v@example.com": "view"}}))
-    viewer = {"Tailscale-User-Login": "v@example.com"}
+    person("v@example.com", "view")
+    viewer = {**as_("v@example.com")}
     assert client.get("/project/B/trust/screen", headers=viewer).status_code == 403
 
 
@@ -344,8 +345,8 @@ def test_admin_shows_claude_and_reconnects_for_the_owner_only(client, env, monke
     r = client.post("/admin/reconnect", data={"back": "/"}, **post)
     assert r.status_code == 303 and r.headers["location"].startswith("/?msg=Reconnected")
     assert client.post("/admin/reconnect", data={"back": "//evil"}, **post).headers["location"].startswith("/admin?")
-    (tmp_path / "users.json").write_text(json.dumps({"users": {"op@example.com": "operate"}}))
-    r = client.post("/admin/reconnect", headers={"Tailscale-User-Login": "op@example.com",
+    person("op@example.com", "operate")
+    r = client.post("/admin/reconnect", headers={**as_("op@example.com"),
                                                  "Origin": f"https://{HOST}"})
     assert r.status_code == 403
 
@@ -465,7 +466,8 @@ def test_login_screen_offers_the_link(client, env, monkeypatch):
     monkeypatch.setattr(manage, "login_running", lambda: True)
     d = client.get("/admin/login/screen", headers=OWNER).json()
     assert d["links"] == ["https://claude.ai/oauth/authorize?code=true&client_id=abc"] and d["running"]
-    assert client.get("/admin/login/screen", headers={"Tailscale-User-Login": "x@example.com"}).status_code == 403
+    person("op@example.com", "operate")
+    assert client.get("/admin/login/screen", headers=as_("op@example.com")).status_code == 403
 
 
 def test_overview_cards_and_the_fix_in_the_warning(client, env, monkeypatch):

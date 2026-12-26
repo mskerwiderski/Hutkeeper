@@ -4,11 +4,12 @@ import os
 import pytest
 from starlette.testclient import TestClient
 
+from conftest import as_, person
 from hutkeeper import projects, transcripts, web
 from hutkeeper.pages import overview
 
 HOST = "https://hut.example.ts.net"
-OWNER = {"Tailscale-User-Login": "owner@example.com", "Origin": HOST}
+OWNER = {**as_("owner@example.com"), "Origin": HOST}
 OLD = "76062594-a73c-5ade-96e1-260f00f1e51f"
 LIVE = "c59b4ba6-88e0-51d5-beab-4aa10bc7fdf8"
 GONE = "885cf885-3ba8-5176-b102-1699c3cbad14"
@@ -21,7 +22,7 @@ def env(tmp_path, monkeypatch):
     (home / "Projects/A").mkdir(parents=True)
     monkeypatch.setattr(projects.Path, "home", lambda: home)
     monkeypatch.setenv("HUTKEEPER_ROOT", str(home / "Projects"))
-    monkeypatch.setenv("HUTKEEPER_USERS", str(tmp_path / "users.json"))
+    person("owner@example.com", "owner", outside=True)
     d = projects.transcript_dir(home / "Projects/A")
     (d / "memory").mkdir(parents=True)
     (d / "memory/MEMORY.md").write_text("- Kiwi")
@@ -78,8 +79,8 @@ def test_page_and_actions_need_an_operator_from_our_page(env, tmp_path):
     r = client.get("/project/A/sessions", headers=OWNER)
     assert r.status_code == 200 and "Mein Codewort ist Kiwi" in r.text
     assert f'value="{OLD}"' in r.text and f'value="{LIVE}"' not in r.text and "running" in r.text
-    (tmp_path / "users.json").write_text(json.dumps({"users": {"v@example.com": "view"}}))
-    viewer = {"Tailscale-User-Login": "v@example.com", "Origin": HOST}
+    person("v@example.com", "view")
+    viewer = {**as_("v@example.com"), "Origin": HOST}
     assert client.get("/project/A/sessions", headers=viewer).status_code == 403
     assert client.post("/project/A/sessions/delete", data={"id": OLD}, headers=viewer).status_code == 403
     r = client.post("/project/A/sessions/delete", data={"id": OLD},
@@ -98,8 +99,8 @@ def test_delete_all_sessions_of_picked_projects(env, tmp_path):
     (b / f"{GONE}.jsonl").write_text('{"type": "user", "message": {"content": "B"}}\n')
     assert transcripts.delete_all(["../A", "Nope"]) == (False, "No sessions to delete.")
     client = TestClient(web.app, base_url=HOST)
-    (tmp_path / "users.json").write_text(json.dumps({"users": {"v@example.com": "view"}}))
-    viewer = {"Tailscale-User-Login": "v@example.com", "Origin": HOST}
+    person("v@example.com", "view")
+    viewer = {**as_("v@example.com"), "Origin": HOST}
     r = client.post("/sessions/delete", data={"project": ["A"]}, headers=viewer)
     assert r.status_code == 403 and (d / f"{OLD}.jsonl").exists()
     r = client.post("/sessions/delete", data={"project": ["A"]},

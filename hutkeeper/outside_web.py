@@ -6,7 +6,7 @@ routed here cannot be reached from out there, whatever a request says.
 Gate stands in front of all of it. Who a request is comes from the session
 cookie only: every Tailscale-* header is dropped first, and without a
 session nothing answers but the sign-in and the styles. A session counts only
-while its login may still sign in from outside (Admin); else it ends there.
+while its account may still sign in from outside (Admin); else it ends there.
 Every answer forbids being framed by another page.
 
 Listens on 127.0.0.1:8791 only (hutkeeper-outside.service); the node
@@ -107,7 +107,7 @@ def signin_page(request: Request):
     code, login = outside.request_of(request.cookies.get(ASKED, ""))
     if code:
         return _signin_page(f"""<h1>Allow this browser</h1>
-<p>Open Hutkeeper in the tailnet as <b>{esc(login)}</b> - on your iPhone, say - and allow the
+<p>Open Hutkeeper as <b>{esc(login)}</b> - on your phone, say - and allow the
 sign-in with this code:</p>
 <p class="signin-code mono">{esc(code)}</p>
 <p class="muted small">Hutkeeper shows it to {esc(login)} alone, on every page while it waits and under
@@ -117,12 +117,12 @@ after {outside.REQUEST_MINUTES} minutes.</p>
     note = request.query_params.get("msg", "")
     return _signin_page(f"""<h1>Hutkeeper Files</h1>
 {f'<p class="error">{esc(note)}</p>' if note else ''}
-<p>Files from outside the tailnet. Name your tailnet login; you then allow this browser in Hutkeeper
-in the tailnet. You stay signed in until the browser closes, {outside.SESSION_HOURS} hours at the
+<p>Name your Hutkeeper account; you then allow this browser on a device where you are signed in
+to Hutkeeper. You stay signed in until the browser closes, {outside.SESSION_HOURS} hours at the
 latest.</p>
 <form method="post" action="/-/signin" class="stack">
-<label>Tailnet login<input type="email" name="login" required autocomplete="username" autocapitalize="off"
- spellcheck="false" placeholder="name@example.com"></label>
+<label>Account<input name="login" required autocomplete="username" autocapitalize="off"
+ spellcheck="false"></label>
 <div class="actions"><button>Ask to sign in</button></div></form>""")
 
 
@@ -131,8 +131,8 @@ async def signin_ask(request: Request):
         return _signin_page("<h1>Refused</h1><p>That did not come from this page.</p>", 403)
     login = str((await request.form()).get("login", "")).strip().lower()
     if not auth.may_outside(login):  # no such login, or not from outside: the same answer
-        return RedirectResponse("/-/signin?msg=" + quote(f"{login or 'That login'} may not sign in from "
-                                                         "outside - the owner allows it under Admin."), 303)
+        return RedirectResponse("/-/signin?msg=" + quote(f"{login or 'That account'} may not sign in from "
+                                                         "outside - an owner allows it under Admin."), 303)
     asked = await run_in_threadpool(outside.ask, login, _client(request), request.headers.get("user-agent", ""))
     if asked is None:
         return RedirectResponse("/-/signin?msg=" + quote("Too many sign-ins wait already - try again in a "

@@ -1,68 +1,104 @@
 """Admin (owner only): Claude's login, who may use Hutkeeper, settings."""
 
 import re
+import time
 
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse
 
 from .. import auth, claudeenv, config, manage, outside, projects
-from .base import back, confirm_attr, denied, esc, guard, live, owner_page, page, refused, who
+from .account import when
+from .base import back, confirm_attr, esc, live, owner_action, owner_page, page, who
 from .overview import reconnect_button
 
 
-# --- admin: who may use Hutkeeper (owner only) -------------------------------
+# --- who may use Hutkeeper -----------------------------------------------------
 
-ROLE_TEXT = {"operate": "operate - everything except Admin", "view": "view - look only"}
+ROLE_TEXT = {"owner": "owner - everything, also Admin", "operate": "operate - everything except Admin",
+             "view": "view - look only"}
+
+
+def _roles(current: str, label: str, auto: str = "") -> str:
+    opts = "".join(f'<option value="{r}"{" selected" if r == current else ""}>{ROLE_TEXT[r]}</option>'
+                   for r in auth.ROLES)
+    return f'<select name="role" aria-label="{esc(label)}"{auto}>{opts}</select>'
+
+
+def _signs_in(a: auth.Account) -> str:
+    """How an account gets in, or why it does not."""
+    if a.blocked:
+        return '<span class="badge danger">blocked</span>'
+    ways = ([f"{a.passkeys} passkey{'s' if a.passkeys > 1 else ''}"] if a.passkeys else []) + (
+        ["password"] if a.password else [])
+    if ways:
+        return esc(" · ".join(ways))
+    if a.link:
+        return f'<span class="badge warn">link open</span> <span class="small muted">{left(a.link)} left</span>'
+    return '<span class="badge warn">link ended</span>'
+
+
+def left(until: float) -> str:
+    hours = max(0.0, until - time.time()) / 3600
+    return f"{hours:.0f} h" if hours >= 1 else f"{hours * 60:.0f} min"
+
+
+def _account_row(a: auth.Account, mine: bool) -> str:
+    who_ = f'<input type="hidden" name="name" value="{esc(a.name)}">'
+
+    def button(action: str, label: str, ask: str, extra: str = "") -> str:
+        return (f'<form method="post" action="/admin/account/{action}" class="inline" {confirm_attr(ask)}>'
+                f'{who_}{extra}<button class="btn-ghost btn-sm">{label}</button></form>')
+
+    role = (f'<span class="badge">{a.role}</span>' if mine else
+            f'<form method="post" action="/admin/account/role" class="inline">{who_}'
+            f'{_roles(a.role, f"Role of {a.name}", AUTO)}</form>')
+    buttons = "" if mine else (
+        button("reset", "New link", f"Give {a.name} a new link? Passkeys, password and sessions of {a.name} end now.")
+        + (button("block", "Unblock", f"Let {a.name} in again?", '<input type="hidden" name="on" value="0">')
+           if a.blocked else
+           button("block", "Block", f"Block {a.name}? Signed out everywhere at once.",
+                  '<input type="hidden" name="on" value="1">'))
+        + button("delete", "Delete", f"Delete the account {a.name}? Projects and files stay."))
+    return (f'<tr><td class="title"><b>{esc(a.name)}</b>{" <span class=muted>(you)</span>" if mine else ""}</td>'
+            f'<td class="role" data-label="Role">{role}</td>'
+            f'<td data-label="Sign-in">{_signs_in(a)}</td>'
+            f'<td class="small muted" data-label="Last seen">{when(a.seen)}</td>'
+            f'<td class="outside" data-label="Outside"><form method="post" action="/admin/account/outside" '
+            f'class="inline">{who_}<label class="checkbox switch"><input type="checkbox" name="on" value="1"'
+            f'{" checked" if a.outside else ""}{AUTO}> <span>{"allowed" if a.outside else "no"}</span></label>'
+            f'</form></td><td class="actions"><div class="rowbtns">{buttons}</div></td></tr>')
+
+
+def _accounts_section(login: str) -> str:
+    rows = "".join(_account_row(a, a.name == login) for a in auth.accounts())
+    return f"""<section class="admin-section" id="accounts">
+<div class="tablehead"><h2>Accounts</h2></div>
+<div class="tablewrap"><table class="cards"><thead><tr><th>Account</th><th>Role</th><th>Signs in with</th>
+<th>Last seen</th><th title="May also sign in to Files from outside, with the same role">Files from outside</th>
+<th></th></tr></thead><tbody>{rows}</tbody></table></div>
+<form method="post" action="/admin/account/create" class="card addlogin"><div class="form-grid">
+<label>New account<input name="name" required autocomplete="off" autocapitalize="off" spellcheck="false"
+ placeholder="anna"></label>
+<label>Role{_roles("view", "Role of the new account")}</label><button>Create…</button></div></form>
+<p class="section-note">You get a link to pass on; with it the person sets up a passkey or a password. Whoever
+<b>operates</b> Hutkeeper can do through Claude what your Linux user can do here - only let in people you would
+give a shell. Everybody locked out? In the terminal: <span class="mono">hutkeeper reset-access &lt;name&gt;</span></p>
+</section>"""
 
 
 def admin_page(request: Request) -> HTMLResponse:
-    login, role = who(request)
-    if role is None:
-        return denied(login)
-    if role != "owner":
-        return refused("Only the owner manages logins.", login)
-    users, out = auth.load_users(), auth.outside_logins()
-
-    def role_select(current: str, label: str) -> str:
-        opts = "".join(f'<option value="{r}"{" selected" if r == current else ""}>{ROLE_TEXT[r]}</option>'
-                       for r in auth.ROLES)
-        return f'<select name="role" aria-label="{esc(label)}"{AUTO}>{opts}</select>'
-
-    rows = (f'<tr><td class="title"><b>{esc(auth.OWNER)}</b><div class="small muted">set in config.env</div></td>'
-            '<td class="state"><span class="badge">owner</span></td>'
-            '<td class="outside" data-label="Outside"><span class="badge ok">always</span></td>'
-            '<td class="actions"></td></tr>')
-
-    def role_cell(u: str, r: str) -> str:
-        return (f'<form method="post" action="/admin/set" class="inline">'
-                f'<input type="hidden" name="login" value="{esc(u)}">{role_select(r, f"Role of {u}")}</form>')
-
-    rows += "".join(
-        f'<tr><td class="title"><b>{esc(u)}</b></td>'
-        f'<td class="role" data-label="Role">{role_cell(u, r)}</td>'
-        f'<td class="outside" data-label="Outside"><form method="post" action="/admin/outside" class="inline">'
-        f'<input type="hidden" name="login" value="{esc(u)}"><label class="checkbox switch">'
-        f'<input type="checkbox" name="on" value="1"{" checked" if u in out else ""} '
-        f'onchange="this.form.requestSubmit()"> <span>{"allowed" if u in out else "no"}</span></label></form></td>'
-        + (f'<td class="actions"><form method="post" action="/admin/remove" class="inline" '
-           f'{confirm_attr(f"Remove {u}?")}>'
-           f'<input type="hidden" name="login" value="{esc(u)}">'
-           f'<button class="btn-ghost btn-sm">Remove</button></form></td></tr>')
-        for u, r in sorted(users.items()))
+    login, bad = owner_page(request)
+    if bad:
+        return bad
     on = outside.enabled()
     body = f"""<h1>Admin</h1>
 <section class="admin-section" id="claude">
 <div class="tablehead"><h2>Claude on this machine</h2></div>
 {live(claude_cards())}
 </section>
-<section class="admin-section">
-<div class="tablehead"><h2>Logins</h2></div>
-<div class="tablewrap"><table class="cards"><thead><tr><th>Tailnet login</th><th>Role</th>
-<th title="May also sign in to Files from outside the tailnet, with the same role">Files from outside</th>
-<th></th></tr></thead><tbody>{rows}</tbody></table></div>
-{login_source()}
-</section>
+{_accounts_section(login)}
 <section class="admin-section">
 <div class="tablehead"><h2>Settings</h2></div>
 <div class="admin-grid">
@@ -71,11 +107,54 @@ def admin_page(request: Request) -> HTMLResponse:
 <h3 class="first">Files from outside</h3>
 <p><span class="badge {"ok" if on else "muted"}">{"on" if on else "off"}</span>
 <span class="mono small">{esc(config.outside_host())}</span></p>
-<p class="muted small">Files on the internet for a computer without Tailscale. A browser there names a
-login allowed above, and that login lets it in from Hutkeeper in the tailnet.</p>
+<p class="muted small">Files on the internet for a computer that cannot reach Hutkeeper. A browser there names an
+account allowed above, and that account lets it in from here.</p>
 <div class="actions"><a class="btn" href="/outside">Manage</a></div></div>
 </div></section>"""
     return page("Admin", body, login, here="/admin", flash=request.query_params.get("msg", ""))
+
+
+def _link_page(request: Request, login: str, name: str, token: str) -> HTMLResponse:
+    """Shows a one-time link, this once: only its hash is kept."""
+    base = config.url() or f"{request.url.scheme}://{request.headers.get('host', '')}"
+    link = f"{base}/welcome/{token}"
+    response = page("Link", f"""<div class="card narrow signin"><h1>Link for {esc(name)}</h1>
+<p>Pass it on to {esc(name)} and nobody else: whoever opens it first gets the account.</p>
+<input readonly class="mono" value="{esc(link)}" aria-label="Link" onfocus="this.select()">
+<div class="actions"><button type="button" data-copy="{esc(link)}">Copy</button>
+<a class="btn-ghost" href="/admin">Back to admin</a></div>
+<p class="hint">It works once, for {auth.LINK_HOURS} hours, and is shown only now. Lost it? "New link" under
+Admin makes another.</p></div>""", login, here="/admin")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+async def account_action(request: Request):
+    """Create, role, outside, block, delete, reset - all of them decide who
+    gets in, so all of them want a fresh confirmation."""
+    login, form, bad = await owner_action(request, fresh=True)
+    if bad:
+        return bad
+    action, name = request.path_params["action"], str(form.get("name", "")).strip().lower()
+    on = form.get("on") == "1"
+    if action in ("create", "reset"):
+        if action == "reset" and name == login:
+            return back("/admin", "Not allowed on yourself - your own passkeys and password are under Account.")
+        problem, token = auth.create(name, str(form.get("role", ""))) if action == "create" else auth.reset_access(name)
+        return back("/admin", problem) if problem else _link_page(request, login, name, token)
+    if name == login and action != "outside":
+        return back("/admin", "Not allowed on yourself - another owner can do that.")
+    if action == "role":
+        _, msg = auth.set_role(name, str(form.get("role", "")))
+    elif action == "outside":
+        _, msg = auth.set_outside(name, on)
+    elif action == "block":
+        _, msg = auth.set_blocked(name, on)
+    elif action == "delete":
+        _, msg = auth.delete(name)
+    else:
+        raise HTTPException(404)
+    return back("/admin", msg)
 
 
 # a role picked in the table counts at once
@@ -132,12 +211,10 @@ def claude_cards() -> str:
 
 
 async def admin_reconnect(request: Request):
-    login, bad = guard(request)
+    login, form, bad = await owner_action(request)
     if bad:
         return bad
-    if auth.role_of(login) != "owner":
-        return refused("Only the owner reconnects.", login)
-    to = "/" if (await request.form()).get("back") == "/" else "/admin"
+    to = "/" if form.get("back") == "/" else "/admin"
     ok, msg = await run_in_threadpool(projects.reconnect)
     return back(to, msg)
 
@@ -202,58 +279,33 @@ def admin_login_screen(request: Request) -> JSONResponse:
 
 
 async def admin_login_start(request: Request):
-    login, bad = guard(request)
+    login, form, bad = await owner_action(request, fresh=True)
     if bad:
         return bad
-    if auth.role_of(login) != "owner":
-        return refused("Only the owner signs Claude in.", login)
     ok, msg = await run_in_threadpool(manage.login_start)
     return back("/admin/login" if ok else "/admin", msg)
 
 
 async def admin_login_code(request: Request):
-    login, bad = guard(request)
+    login, form, bad = await owner_action(request)
     if bad:
         return bad
-    if auth.role_of(login) != "owner":
-        return refused("Only the owner signs Claude in.", login)
-    ok, msg = await run_in_threadpool(manage.login_code, str((await request.form()).get("code", "")))
+    ok, msg = await run_in_threadpool(manage.login_code, str(form.get("code", "")))
     return back("/admin/login", "Code sent - watch the terminal." if ok else msg)
 
 
 async def admin_login_cancel(request: Request):
-    login, bad = guard(request)
+    login, form, bad = await owner_action(request)
     if bad:
         return bad
-    if auth.role_of(login) != "owner":
-        return refused("Only the owner signs Claude in.", login)
     ok, msg = await run_in_threadpool(manage.login_cancel)
     if not projects.logged_out() and projects.auth_status().get("loggedIn"):
         msg = "Claude is signed in. Reconnect brings back what lost the app."
     return back("/admin", msg)
 
 
-def login_source() -> str:
-    """Below the logins: add one, and what a login is."""
-    outside_note = ("<b>Files from outside</b> lets the login also use Files from a computer"
-                    " without Tailscale, with the same role.")
-    return ('<form method="post" action="/admin/set" class="card addlogin">'
-            '<div class="form-grid">'
-            '<label>Add a login<input name="login" required autocomplete="off" autocapitalize="off"'
-            ' spellcheck="false" placeholder="name@example.com"></label>'
-            '<label>Role<select name="role" aria-label="Role of the new login">'
-            + "".join(f'<option value="{r}"{" selected" if r == "view" else ""}>{ROLE_TEXT[r]}</option>'
-                      for r in auth.ROLES)
-            + '</select></label><button>Add</button></div></form>'
-            f'<p class="section-note">A login is what the tailnet calls the person (Tailscale admin console'
-            f' → Users); someone without access sees theirs on the "No access" page. Whether they reach'
-            f' this machine at all is up to the Tailscale access policy - Hutkeeper only decides what they may do'
-            f' here: <b>view</b> looks, <b>operate</b> does everything but Admin. {outside_note}'
-            f' Stored in <span class="mono">{esc(auth.users_file())}</span>.</p>')
-
-
 def tz_card() -> str:
-    """Claude's time zone - for every session on this machine, not per login."""
+    """Claude's time zone - for every session on this machine, not per account."""
     current, own = claudeenv.zone() or "", claudeenv.machine_zone()
     opts = f'<option value=""{"" if current else " selected"}>The machine\'s own zone ({esc(own)})</option>'
     opts += "".join(f'<option{" selected" if z == current else ""}>{esc(z)}</option>'
@@ -268,42 +320,8 @@ marked ● on Projects. Stored in <span class="mono">{esc(claudeenv.env_file())}
 
 
 async def admin_timezone(request: Request):
-    login, bad = guard(request)
+    login, form, bad = await owner_action(request)
     if bad:
         return bad
-    if auth.role_of(login) != "owner":
-        return refused("Only the owner sets Claude's time zone.", login)
-    ok, msg = claudeenv.set_zone(str((await request.form()).get("zone", "")))
-    return back("/admin", msg)
-
-
-async def admin_set(request: Request):
-    login, bad = guard(request)
-    if bad:
-        return bad
-    if auth.role_of(login) != "owner":
-        return refused("Only the owner manages logins.", login)
-    form = await request.form()
-    ok, msg = auth.set_user(str(form.get("login", "")), str(form.get("role", "")))
-    return back("/admin", msg)
-
-
-async def admin_outside(request: Request):
-    login, bad = guard(request)
-    if bad:
-        return bad
-    if auth.role_of(login) != "owner":
-        return refused("Only the owner manages logins.", login)
-    form = await request.form()
-    ok, msg = auth.set_outside(str(form.get("login", "")), form.get("on") == "1")
-    return back("/admin", msg)
-
-
-async def admin_remove(request: Request):
-    login, bad = guard(request)
-    if bad:
-        return bad
-    if auth.role_of(login) != "owner":
-        return refused("Only the owner manages logins.", login)
-    ok, msg = auth.remove_user(str((await request.form()).get("login", "")))
+    ok, msg = claudeenv.set_zone(str(form.get("zone", "")))
     return back("/admin", msg)

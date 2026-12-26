@@ -8,11 +8,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import FormData
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse
 
-from .. import __version__, auth, config, outside, projects
+from .. import __version__, auth, config, outside, passkeys, projects
 
 APP_NAME = "Hutkeeper"
 
@@ -51,12 +53,19 @@ _ICON_OUT = ('<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke=
              ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
              '<path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M10 16l-4-4 4-4M6 12h10"/></g></svg>')
 
+_ICON_USER = ('<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor"'
+              ' stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8" r="3.6"/>'
+              '<path d="M5 20c.6-3.8 3.4-6 7-6s6.4 2.2 7 6"/></g></svg>')
+
 NAV = (("/", "Projects", _ICON_LIST), ("/plugins", "Plugins", _ICON_PLUG), ("/files", "Files", _ICON_FOLDER))
 
 # Files from outside (outside_web.py): Files and signing out, nothing else
 NAV_OUTSIDE = (("/files", "Files", _ICON_FOLDER), ("/-/signout", "Sign out", _ICON_OUT))
 
 NAV_OWNER = NAV + (("/admin", "Admin", _ICON_KEY),)
+
+# in the tab bar only: in the header the name leads there
+TAB_ACCOUNT = (("/account", "Account", _ICON_USER),)
 
 # True while a request of the outside process (outside_web.py) is answered:
 # the pages then link only to what that process has.
@@ -81,7 +90,8 @@ def asset(rel: str) -> str:
 # html.standalone in the iPhone web app (home screen): no Back, files open on
 # their own there - see _viewer
 STANDALONE_JS = ("<script>if (navigator.standalone || matchMedia('(display-mode: standalone)').matches)"
-                 " document.documentElement.classList.add('standalone');</script>")
+                 " document.documentElement.classList.add('standalone');"
+                 " document.documentElement.classList.add('js');</script>")
 
 
 def jump_list(items: tuple, role: str | None) -> str:
@@ -106,12 +116,13 @@ def page(title: str, body: str, login: str | None = None, status: int = 200,
     nav = tabbar = jump = ""
     if login:
         role = auth.role_of(login)
+        me = esc(login) if OUTSIDE.get() else f'<a href="/account" title="Your account">{esc(login)}</a>'
         items = NAV_OUTSIDE if OUTSIDE.get() else NAV_OWNER if role == "owner" else NAV
         nav = "".join(f'<a class="nav-link{" active" if url == here else ""}" href="{url}">{label}</a>'
-                      for url, label, _ in items) + f'<span class="nav-user">{esc(login)}</span>'
+                      for url, label, _ in items) + f'<span class="nav-user">{me}</span>'
         tabbar = ('<nav class="tabbar-bottom" aria-label="Main navigation">' + "".join(
             f'<a class="tab{" active" if url == here else ""}" href="{url}">{icon}<span>{label}</span></a>'
-            for url, label, icon in items) + '</nav>')
+            for url, label, icon in items + (() if OUTSIDE.get() else TAB_ACCOUNT)) + '</nav>')
         if role and not OUTSIDE.get():
             jump = jump_list(items, role)
             nav = (f'<button type="button" class="jumpbtn" data-palette aria-label="Jump to (⌘K)">'
@@ -146,7 +157,7 @@ def page(title: str, body: str, login: str | None = None, status: int = 200,
 <header><a href="/" class="brand">{LOGO}{APP_NAME}</a><nav>{nav}</nav></header>
 <main>{body}</main>
 {tabbar}{jump}
-<footer>{APP_NAME} v{__version__} · {esc(config.name())}</footer>
+<footer>{APP_NAME}{f" v{__version__} · {esc(config.name())}" if login else ""}</footer>
 </body>
 </html>""", status_code=status)
 
@@ -207,22 +218,42 @@ def live(body: str) -> str:
 # --- who, and from where ------------------------------------------------------
 
 def who(request: Request) -> tuple[str | None, str | None]:
-    """In the tailnet the login comes from `tailscale serve`; in the outside
-    process only from the sign-in (outside_web.Gate), never from a header."""
-    if "hutkeeper.outside" in request.scope:
-        login = request.scope.get("hutkeeper.login")
-    else:
-        login = request.headers.get(auth.LOGIN_HEADER)
+    """The account this request is signed in as, and its role. Set by the gate
+    in front (gate.py; outside_web.Gate), never read from a header."""
+    login = request.scope.get("hutkeeper.login")
     return login, auth.role_of(login)
 
 
+def client_ip(request: Request) -> str:
+    """Behind a proxy on this machine uvicorn puts the browser's address here."""
+    return request.client.host if request.client else ""
+
+
 def same_origin(request: Request) -> bool:
-    """`tailscale serve` adds the login to every request - also one another
-    web page makes the browser send. So actions only come from our own pages."""
+    """The browser sends the session cookie also with a request another web
+    page makes it send. So actions only come from our own pages."""
     origin = request.headers.get("origin")
     if origin:
         return urlparse(origin).netloc == request.headers.get("host", "")
     return request.headers.get("sec-fetch-site") == "same-origin"
+
+
+def _plain(request: Request) -> bool:
+    """http://localhost, through an SSH tunnel: the one address without HTTPS."""
+    return request.url.scheme == "http" and request.url.hostname in ("localhost", "127.0.0.1")
+
+
+def cookie_name(request: Request) -> str:
+    """__Host-: browsers take it only over HTTPS and from this very host."""
+    return "hutkeeper" if _plain(request) else "__Host-hutkeeper"
+
+
+def session_cookie(request: Request, token: str) -> str:
+    """The Set-Cookie value; an empty token takes the cookie away. Lax, not
+    Strict: a link to a file, opened from the Claude app, finds you signed in."""
+    age = auth.SESSION_DAYS * 86400 if token else 0
+    return (f"{cookie_name(request)}={token}; Max-Age={age}; Path=/; HttpOnly; SameSite=Lax"
+            + ("" if _plain(request) else "; Secure"))
 
 
 def back(url: str, msg: str) -> RedirectResponse:
@@ -230,12 +261,8 @@ def back(url: str, msg: str) -> RedirectResponse:
 
 
 def denied(login: str | None) -> HTMLResponse:
-    who_ = (f"You are signed in to the tailnet as <b>{esc(login)}</b>, which has no access."
-            " The owner can add this login under Admin."
-            if login else
-            "No tailnet user came with this request - Hutkeeper is reached through"
-            " <span class='mono'>tailscale serve</span> from a device signed in to the tailnet.")
-    return page("No access", f'<div class="card narrow"><h1>No access</h1><p>{who_}</p></div>',
+    return page("No access", '<div class="card narrow"><h1>No access</h1><p>You are not signed in, or your '
+                'account may no longer use Hutkeeper.</p><p><a class="btn" href="/signin">Sign in</a></p></div>',
                 status=403)
 
 
@@ -312,5 +339,68 @@ def owner_page(request: Request) -> tuple[str | None, HTMLResponse | None]:
     if role is None:
         return login, denied(login)
     if role != "owner":
-        return login, refused("Only the owner lets browsers in from outside.", login)
+        return login, refused(OWNER_ONLY, login)
     return login, None
+
+
+OWNER_ONLY = "Only an owner may do that."
+
+
+async def owner_action(request: Request, fresh: bool = False) -> tuple[str | None, FormData, HTMLResponse | None]:
+    """For POST actions of an owner: (login, form, what to answer instead).
+    fresh: asks for a confirmation when the last one is too long ago."""
+    login, bad = guard(request)
+    if not bad and auth.role_of(login) != "owner":
+        bad = refused(OWNER_ONLY, login)
+    if not bad and fresh:
+        bad = await confirmed(request)
+    return login, FormData() if bad else await request.form(), bad
+
+
+# --- "Confirm it is you" ------------------------------------------------------------
+
+async def confirmed(request: Request) -> HTMLResponse | None:
+    """None if this session signed in or confirmed within auth.FRESH_MINUTES.
+    Else the page that asks: it holds what the form sent and sends it here
+    again, together with the password - or after a passkey, which confirms the
+    session by itself (signin.confirm_passkey)."""
+    session: auth.Session = request.scope["hutkeeper.session"]
+    if session.fresh:
+        return None
+    form, error = await request.form(), ""
+    if form.get("confirm_password"):
+        ok, error = await run_in_threadpool(auth.check_password, session.account,
+                                            str(form["confirm_password"]), client_ip(request))
+        if ok:
+            auth.confirm_session(session)
+            return None
+    a = auth.account(session.account)
+    here = any(p.host == passkeys.host_of(request) for p in auth.passkeys(a.name))
+    sent = "".join(f'<input type="hidden" name="{esc(k)}" value="{esc(v)}">'
+                   for k, v in form.multi_items() if k not in ("confirm_password", "username"))
+    ways = [f'<button type="button" data-passkey="/confirm/passkey">{PASSKEY_ICON}Confirm with a passkey</button>'
+            ] if here else []
+    if a.password:
+        ways.append(f'<input type="hidden" name="username" value="{esc(a.name)}" autocomplete="username">'
+                    '<label>Password<input type="password" name="confirm_password" required '
+                    'autocomplete="current-password"></label>'
+                    f'<div class="actions"><button{" class=btn-ghost" if here else ""}>Confirm</button></div>')
+    if not ways:
+        ways = ['<p class="error">Your passkeys belong to another address. In the terminal of this machine: '
+                f'<span class="mono">hutkeeper reset-access {esc(a.name)}</span></p>']
+    response = page("Confirm it is you", '<div class="card narrow signin"><h1>Confirm it is you</h1>'
+                    + (f'<p class="error">{esc(error)}</p>' if error else "")
+                    + '<p>This changes who gets in. Hutkeeper asks again when you last confirmed more than '
+                    f'{auth.FRESH_MINUTES} minutes ago.</p>'
+                    f'<form method="post" action="{esc(quote(request.url.path))}" class="stack">{sent}'
+                    + OR.join(ways) + '</form></div>', a.name, 403, banner=False,
+                    here="/account" if request.url.path.startswith("/account") else "/admin")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+OR = '<div class="or">or</div>'
+PASSKEY_ICON = ('<svg class="pk" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" '
+                'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="7.5" r="3.5"/>'
+                '<path d="M3 20c.4-3.8 2.8-6 6-6 1.1 0 2.1.3 3 .7"/><circle cx="17" cy="13" r="2.6"/>'
+                '<path d="M17 15.6V21l1.8-1.5"/></g></svg>')

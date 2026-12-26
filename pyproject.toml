@@ -1,6 +1,6 @@
 [project]
 name = "hutkeeper"
-version = "0.1.0"
+version = "0.2.0"
 description = "Looks after a Linux machine that runs Claude Code: projects, Remote Control, sessions, plugins, files"
 license = "MIT"
 requires-python = ">=3.12"
@@ -13,7 +13,12 @@ dependencies = [
     "python-multipart>=0.0.9,<1",
     # encrypted ZIPs (AES-256) in the "Send" dialog
     "pyzipper>=0.3.6,<0.4",
+    # passkeys
+    "webauthn>=2.7,<4",
 ]
+
+[project.scripts]
+hutkeeper = "hutkeeper.cli:main"
 
 [project.optional-dependencies]
 dev = [

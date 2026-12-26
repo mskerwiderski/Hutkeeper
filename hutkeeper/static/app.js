@@ -10,12 +10,15 @@
  * - ⌘K / Ctrl-K jumps to a page or a project.
  * A page's own script runs inside RC.page(signal => ...): its listeners take
  * {signal} and its timers RC.every(), so they end when the next page comes.
- * Downloads, raw files and the sign-in from outside (/-/) stay plain requests.
+ * Downloads, raw files and the sign-in from outside (/-/) stay plain requests;
+ * so do signing in and out (data-native), they change more than <main>.
+ * A button with data-passkey makes or checks a passkey (last part).
  */
 (() => {
   'use strict';
   const RC = window.RC = {};
   const NATIVE = /^\/(static\/|-\/|files\/-\/(zip|upload))/;
+  const SIGNIN = /^\/(signin|setup)$/;
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
   // --- a page's lifetime -------------------------------------------------------
@@ -166,6 +169,10 @@
     let r, html;
     try {
       r = await fetch(url, {method, body, credentials: 'same-origin'});
+      if (r.status === 401 || SIGNIN.test(new URL(r.url).pathname)) {  // signed out meanwhile
+        if (method === 'GET') location.href = url; else location.reload();
+        return;
+      }
       if (!(r.headers.get('content-type') || '').startsWith('text/html')) {
         if (method === 'GET') location.href = url;  // a file after all
         return;
@@ -180,7 +187,8 @@
     }
     if (my !== seq) return;
     const doc = new DOMParser().parseFromString(html, 'text/html');
-    const to = new URL(r.url);
+    // an action that answers with a page (refused, confirm it is you) has no address to come back to
+    const to = new URL(method === 'GET' || r.redirected ? r.url : location.href);
     const same = to.pathname === location.pathname;
     to.searchParams.delete('msg');
     const swap = () => {
@@ -366,4 +374,44 @@
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', settle);
   else settle();
+
+  // --- passkeys: <button data-passkey="/url"> asks /url/begin what the browser should make
+  // or check, sends the result to /url/complete and goes where that says - or, told nowhere,
+  // sends the form around the button (base.confirmed)
+  const bytes = t => Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+  const text = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  async function passkey(b) {
+    const form = b.closest('form'), label = form && form.elements.label;
+    const send = async (step, body) => {
+      const r = await fetch(`${b.dataset.passkey}/${step}`, {method: 'POST', credentials: 'same-origin',
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+      const d = await r.json().catch(() => ({error: 'That did not work - load the page again.'}));
+      if (d.error) throw new Error(d.error);
+      return d;
+    };
+    if (!window.PublicKeyCredential) return RC.toast('This browser cannot use passkeys here.', 'error');
+    b.disabled = true;
+    try {
+      const d = await send('begin', {}), publicKey = d.create || d.get;
+      publicKey.challenge = bytes(publicKey.challenge);
+      if (publicKey.user) publicKey.user.id = bytes(publicKey.user.id);
+      for (const c of [...publicKey.excludeCredentials || [], ...publicKey.allowCredentials || []]) c.id = bytes(c.id);
+      const made = await navigator.credentials[d.create ? 'create' : 'get']({publicKey});
+      const response = {};
+      for (const k of ['clientDataJSON', 'attestationObject', 'authenticatorData', 'signature', 'userHandle'])
+        if (made.response[k]) response[k] = text(made.response[k]);
+      const done = await send('complete', {id: d.id, next: b.dataset.next, label: label && label.value,
+        credential: {id: made.id, rawId: text(made.rawId), type: made.type, response, clientExtensionResults: {}}});
+      if (done.to) return location.assign(done.to);
+      form.noValidate = true;
+      form.requestSubmit();
+    } catch (e) {
+      RC.toast({NotAllowedError: 'Cancelled.', InvalidStateError: 'There is a passkey for this account on it already.'}[e.name]
+               || e.message, 'error');
+    } finally { b.disabled = false; }
+  }
+  document.addEventListener('click', e => {
+    const b = e.target.closest('[data-passkey]');
+    if (b) passkey(b);
+  });
 })();

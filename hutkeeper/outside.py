@@ -7,13 +7,13 @@ root (userspace networking, hutkeeper-funnel.service) and funnels to a
 second Hutkeeper process (hutkeeper-outside.service, outside_web.py) that
 knows only Files and the sign-in.
 
-Funnel traffic carries no tailnet login. So a browser out there first names
-a login; if that one may sign in from outside (auth.may_outside), it shows a
-short code, and the request turns up in Hutkeeper in the tailnet for that
-login alone - its owner's Tailscale identity is what lets the browser in.
-The browser then holds a session cookie for that login, with its role. It
+A browser out there first names an account; if that one may sign in from
+outside (auth.may_outside), it shows a short code, and the request turns up in
+Hutkeeper itself for that account alone - somebody signed in there as it is
+what lets the browser in: no password and no passkey is typed out there.
+The browser then holds a session cookie for that account, with its role. It
 ends with the browser, after SESSION_HOURS at the latest, when ended there or
-under Admin, or as soon as the login loses the right.
+under Admin, or as soon as the account loses the right.
 
 State: ~/.config/hutkeeper/outside.json, written under a lock, atomically.
 It keeps only SHA-256 hashes of the browsers' tokens: the file lets nobody in.
@@ -147,7 +147,7 @@ def poll(token: str) -> tuple[str, str]:
 
 
 def withdraw(token: str) -> bool:
-    """The browser takes its request back while it waits - gone in the tailnet too."""
+    """The browser takes its request back while it waits - gone inside too."""
     if not token:
         return False
     with _state() as data:

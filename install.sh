@@ -11,15 +11,12 @@ cd "$(dirname "$0")"
 lib=~/.local/lib/hutkeeper units=~/.config/systemd/user conf=~/.config/hutkeeper/config.env
 [ -e "$conf" ] || install -D -m 600 config.env.example "$conf"
 get() { sed -n "s/^$1=//p" "$conf" | tail -1; }
-if [ -z "$(get HUTKEEPER_OWNER)" ]; then
-    echo "First set HUTKEEPER_OWNER in $conf, then run this again." >&2
-    exit 1
-fi
 
 [ -x "$lib/venv/bin/python" ] || python3 -m venv "$lib/venv"
 "$lib/venv/bin/pip" install -q --upgrade .
 install -m 755 bin/hutkeeper-resume bin/hutkeeper-stopped "$lib/"
-mkdir -p "$units" ~/Projects ~/Files
+mkdir -p "$units" ~/.local/bin ~/Projects ~/Files
+ln -sfn "$lib/venv/bin/hutkeeper" ~/.local/bin/hutkeeper
 install -m 644 systemd/*.service "$units/"
 
 if [ "${1:-}" = --claude-md ]; then
@@ -44,5 +41,6 @@ systemctl --user try-restart hutkeeper-outside.service  # if on: the new code
 
 sleep 2
 systemctl --user --no-pager status hutkeeper.service | head -3
-echo "Hutkeeper listens on 127.0.0.1:8790. HTTPS in front of it, once:"
-echo "  tailscale serve --bg --https=443 http://127.0.0.1:8790"
+echo "Hutkeeper listens on 127.0.0.1:8790. HTTPS goes in front of it: README, \"The way in\"."
+# Nobody has an account yet: the code for the first one
+"$lib/venv/bin/hutkeeper" setup-code 2>/dev/null || true
