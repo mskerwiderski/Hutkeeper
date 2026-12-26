@@ -115,6 +115,17 @@ def probe(base: str) -> str:
         return f"something else answers there ({e})"
 
 
+def probe_outside(url: str) -> str:
+    """'' if the pages for outside answer at url. Not Hutkeeper itself: that has no such page."""
+    if not outside.URL_RE.match(url):
+        return "not an address like https://files.example.com"
+    try:
+        with urllib.request.urlopen(f"{url}/-/signin", timeout=8) as r:
+            return "" if b"<h1>Hutkeeper Files</h1>" in r.read(200_000) else "something else answers there"
+    except (OSError, ValueError) as e:
+        return str(getattr(e, "reason", e))[:200]
+
+
 def service() -> Check:
     base, log = f"http://localhost:{config.port()}", "journalctl --user -u hutkeeper -n 30"
     state = projects.act(["systemctl", "--user", "is-active", "hutkeeper.service"])[1].strip()
@@ -151,6 +162,14 @@ def from_outside() -> Check | None:
         return None
     if projects.act(["systemctl", "--user", "is-active", outside.UNITS[1]])[1].strip() != "active":
         return Check(BAD, f"Files from outside: {outside.UNITS[1]} does not run", f"journalctl --user -u {outside.UNITS[1]} -n 30")
+    if own := config.outside_url():
+        if projects.act(["systemctl", "--user", "is-active", outside.UNITS[0]])[1].strip() == "active":
+            return Check(BAD, f"Files from outside: besides {own} its Tailscale node still runs",
+                         f"systemctl --user disable --now {outside.UNITS[0]}")
+        wrong = probe_outside(own)
+        return (Check(BAD, f"Files from outside, {own}: {wrong}",
+                      f"the reverse proxy has to lead to 127.0.0.1:{config.outside_port()}") if wrong else
+                Check(OK, f"Files from outside at {own}"))
     if not n.running:
         return Check(BAD, "Files from outside: its Tailscale node does not run", "journalctl --user -u hutkeeper-funnel -n 30")
     if n.state != "Running" or not n.funnel:

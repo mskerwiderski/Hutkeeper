@@ -106,7 +106,7 @@ def admin_page(request: Request) -> HTMLResponse:
 <div class="card">
 <h3 class="first">Files from outside</h3>
 <p><span class="badge {"ok" if on else "muted"}">{"on" if on else "off"}</span>
-<span class="mono small">{esc(config.outside_host())}</span></p>
+<span class="mono small">{esc(outside.address())}</span></p>
 <p class="muted small">Files on the internet for a computer that cannot reach Hutkeeper. It shows a code,
 and an account allowed above lets it in from here.</p>
 <div class="actions"><a class="btn" href="/outside">Manage</a></div></div>

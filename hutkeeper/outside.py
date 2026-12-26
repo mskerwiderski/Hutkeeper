@@ -5,7 +5,8 @@ A Tailscale node of its own, hutkeeper-files.<tailnet>.ts.net (tag:funnel,
 never the machine itself), runs as the user without
 root (userspace networking, hutkeeper-funnel.service) and funnels to a
 second Hutkeeper process (hutkeeper-outside.service, outside_web.py) that
-knows only Files and the sign-in.
+knows only Files and the sign-in. With HUTKEEPER_OUTSIDE_URL there is no such
+node: a reverse proxy of one's own leads to that process.
 
 A browser out there shows a code. Somebody signed in to Hutkeeper who may sign
 in from outside types it there (Sign-ins), and the browser is in, as that
@@ -38,6 +39,7 @@ SESSION_HOURS = 12
 CODE_MINUTES = 10
 TAILSCALED = Path("/usr/sbin/tailscaled")  # as in hutkeeper-funnel.service
 UNITS = ("hutkeeper-funnel.service", "hutkeeper-outside.service")
+URL_RE = re.compile(r"^https://[A-Za-z0-9.-]+(:\d+)?\Z")
 KEY_RE = re.compile(r"^tskey-auth-[A-Za-z0-9-]{10,200}\Z")
 
 
@@ -173,12 +175,23 @@ class Node:
     funnel: bool        # funnel to the outside process is set
 
 
+def units() -> tuple[str, ...]:
+    return UNITS[1:] if config.outside_url() else UNITS
+
+
+def address() -> str:
+    """Where it is or will be, for the pages."""
+    return config.outside_url().removeprefix("https://") or config.outside_host()
+
+
 def enabled() -> bool:
-    return all(projects.run(["systemctl", "--user", "is-enabled", u]).strip() == "enabled" for u in UNITS)
+    return all(projects.run(["systemctl", "--user", "is-enabled", u]).strip() == "enabled" for u in units())
 
 
 def node() -> Node:
     """How the node is - asking tailscaled only if it runs (else the CLI waits)."""
+    if config.outside_url():  # no node: whether the proxy leads here, doctor checks
+        return Node(enabled(), True, "Running", address(), True)
     on, out = enabled(), {"status": {}, "serve": {}}
     for what in ("status", "serve") if socket().exists() else ():
         cmd = ["tailscale", f"--socket={socket()}", *(["serve", "status"] if what == "serve" else ["status"]),
@@ -194,10 +207,18 @@ def node() -> Node:
 
 
 def switch(on: bool) -> tuple[bool, str]:
-    """Both units on (and kept on after a reboot) or off."""
-    if on and not TAILSCALED.exists():
-        return False, f"Not possible: this needs Tailscale on this machine ({TAILSCALED})."
-    ok, out = projects.act(["systemctl", "--user", "enable" if on else "disable", "--now", *UNITS])
+    """What it needs on (and kept on after a reboot), or all of it off."""
+    own = config.outside_url()
+    if on and own and not URL_RE.match(own):
+        return False, f"HUTKEEPER_OUTSIDE_URL={own} is not an address like https://files.example.com."
+    if on and not own and not TAILSCALED.exists():
+        return False, (f"Not possible: this needs Tailscale on this machine ({TAILSCALED}), or a reverse proxy of "
+                       "your own and its address in HUTKEEPER_OUTSIDE_URL (README, Files from outside).")
+    if on and own:  # it may still run from before: then the files would be at two addresses
+        ok, out = projects.act(["systemctl", "--user", "disable", "--now", UNITS[0]])
+        if not ok:
+            return False, out
+    ok, out = projects.act(["systemctl", "--user", "enable" if on else "disable", "--now", *(units() if on else UNITS)])
     if not ok:
         return False, out
     if not on:

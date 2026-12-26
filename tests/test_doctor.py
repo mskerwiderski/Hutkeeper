@@ -107,3 +107,17 @@ def test_probe(status, body, says):
 
 def test_probe_nothing_there():
     assert "nothing answers" in doctor.probe("http://127.0.0.1:9")
+
+
+def test_files_from_outside_at_an_address_of_ones_own(machine, monkeypatch):
+    said = machine[0]
+    monkeypatch.setenv("HUTKEEPER_OUTSIDE_URL", "https://files.example.com")
+    monkeypatch.setattr(outside, "node", lambda: outside.Node(True, True, "Running", "files.example.com", True))
+    states = {outside.UNITS[0]: "inactive", outside.UNITS[1]: "active"}
+    monkeypatch.setattr(projects, "act", lambda cmd, **kw: (True, states.get(cmd[-1], said.get(" ".join(cmd[:2]), ""))))
+    monkeypatch.setattr(doctor, "probe_outside", lambda url: "")
+    assert doctor.from_outside().state == doctor.OK
+    monkeypatch.setattr(doctor, "probe_outside", lambda url: "something else answers there")
+    assert "8791" in doctor.from_outside().fix
+    states[outside.UNITS[0]] = "active"
+    assert "still runs" in doctor.from_outside().what

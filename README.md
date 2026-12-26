@@ -125,9 +125,26 @@ git pull && ./install.sh     # running sessions go on
 ### Files from outside
 
 For a computer that cannot reach Hutkeeper, an owner can put the shared files -
-and nothing else - on the internet, through a second, separate Tailscale node with
-[Funnel](https://tailscale.com/kb/1223/funnel). It needs Tailscale on the machine
-(installed; the way in may be another) and runs without root. Once:
+and nothing else - on the internet, at an address of its own. Two ways; either way, tick
+under Admin the accounts that may sign in from outside.
+
+**With a domain and a reverse proxy**, no Tailscale needed:
+
+1. A second name that leads to the machine, and the proxy to port 8791 - not to 8790,
+   that is all of Hutkeeper. In Caddy:
+
+   ```
+   files.example.com {
+       reverse_proxy 127.0.0.1:8791
+   }
+   ```
+2. In `~/.config/hutkeeper/config.env`: `HUTKEEPER_OUTSIDE_URL=https://files.example.com`,
+   then `systemctl --user restart hutkeeper`.
+3. In Hutkeeper: Admin → Files from outside → **Switch on**. `hutkeeper doctor` checks
+   that the address leads to the right place.
+
+**With Tailscale** on the machine (installed; the way in may be another), through a second,
+separate node with [Funnel](https://tailscale.com/kb/1223/funnel), without root:
 
 1. In the Tailscale admin console switch on MagicDNS and HTTPS certificates
    (DNS), and add to the policy file (Access controls):
@@ -138,7 +155,6 @@ and nothing else - on the internet, through a second, separate Tailscale node wi
    ```
 2. Generate an auth key there (Settings → Keys): not reusable, tag `tag:funnel`.
 3. In Hutkeeper: Admin → Files from outside → **Switch on**, then paste the key.
-4. Under Admin tick the accounts that may sign in from outside.
 
 A browser out there shows a code. Type it in Hutkeeper under Account → Files from
 outside, and that browser is in as you. No password is typed out there, and the

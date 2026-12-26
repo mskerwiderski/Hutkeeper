@@ -345,3 +345,24 @@ def test_admin_ticks_and_owner_ends_any_session(out, tailnet, env):
     assert ["systemctl", "--user", "enable", "--now", *outside.UNITS] in calls
     tailnet.post("/outside/switch", data={"on": "0"}, headers=OWNER)
     assert ["systemctl", "--user", "disable", "--now", *outside.UNITS] in calls
+
+
+def test_an_address_of_ones_own_needs_no_tailscale(env, tailnet, monkeypatch, tmp_path):
+    _, calls = env
+    monkeypatch.setattr(outside, "TAILSCALED", tmp_path / "none")
+    assert "HUTKEEPER_OUTSIDE_URL" in outside.switch(True)[1]
+    for bad in ("http://files.example.com", "https://files.example.com/x", "files.example.com"):
+        monkeypatch.setenv("HUTKEEPER_OUTSIDE_URL", bad)
+        assert not outside.switch(True)[0]
+    assert calls == []
+    monkeypatch.setenv("HUTKEEPER_OUTSIDE_URL", "https://files.example.com/")
+    tailnet.post("/outside/switch", data={"on": "1"}, headers=OWNER)
+    assert calls[-2:] == [["systemctl", "--user", "disable", "--now", "hutkeeper-funnel.service"],
+                          ["systemctl", "--user", "enable", "--now", "hutkeeper-outside.service"]]
+    monkeypatch.setattr(projects, "run", lambda cmd, **kw: "enabled" if cmd[-1] == "hutkeeper-outside.service" else "")
+    page = tailnet.get("/outside", headers=OWNER).text
+    assert 'href="https://files.example.com"' in page and "Auth key" not in page and "The node runs" not in page
+    assert "https://files.example.com" in tailnet.get("/signins", headers=OP).text
+    assert "files.example.com" in tailnet.get("/admin", headers=OWNER).text
+    tailnet.post("/outside/switch", data={"on": "0"}, headers=OWNER)
+    assert calls[-1] == ["systemctl", "--user", "disable", "--now", *outside.UNITS]  # whatever ran before

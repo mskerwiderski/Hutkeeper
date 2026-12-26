@@ -42,3 +42,9 @@ def status_file() -> Path:
 def outside_host() -> str:
     """Host name of the Tailscale node for Files from outside."""
     return os.environ.get("HUTKEEPER_OUTSIDE_HOST", "").strip() or "hutkeeper-files"
+
+
+def outside_url() -> str:
+    """Files from outside behind a reverse proxy of your own instead of that node: its
+    address, https://files.example.com. "" = the Tailscale node."""
+    return os.environ.get("HUTKEEPER_OUTSIDE_URL", "").strip().rstrip("/")

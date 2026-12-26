@@ -103,9 +103,16 @@ def outside_page(request: Request) -> HTMLResponse:
     if bad:
         return bad
     n = outside.node()
+    own = config.outside_url()
     url = f"https://{n.name}" if n.name else ""
+    runs = (f'Your reverse proxy leads there to port {config.outside_port()} (hutkeeper-outside.service), a process of '
+            'its own; <span class="mono">hutkeeper doctor</span> checks that it does.' if own else
+            'The node runs without root (hutkeeper-funnel.service), the pages in a process of their own '
+            f'(hutkeeper-outside.service, port {config.outside_port()}).')
     if not n.on:
         state = '<span class="badge muted">off</span>'
+    elif own:
+        state = '<span class="badge ok">on</span>'
     elif n.state == "Running" and n.funnel:
         state = '<span class="badge ok">on the internet</span>'
     elif n.state == "Running":
@@ -142,8 +149,7 @@ ephemeral, tag <span class="mono">tag:funnel</span>. Paste it here; it is used o
             'Who may use it: the accounts ticked under Admin. One of them types the code under Account → Files from '
             'outside, and the browser uses Files - nothing else of Hutkeeper - as that account, with its role, until '
             f'it closes, {outside.SESSION_HOURS} h at the latest, or it is ended here or there. Untick an account and its '
-            'sessions end. The node runs without root (hutkeeper-funnel.service), the pages in '
-            f'a process of their own (hutkeeper-outside.service, port {config.outside_port()}). Switch off when '
+            f'sessions end. {runs} Switch off when '
             'nobody needs it.</p>')
     return page("Files from outside", body, login, here="/admin",
                 flash=flash_of(request))

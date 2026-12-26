@@ -9,7 +9,7 @@ other way round, and a session counts only while its account may still sign in
 from outside.
 
 Listens on 127.0.0.1 only (hutkeeper-outside.service); the node
-(config.outside_host) funnels to it.
+(config.outside_host) or a reverse proxy (config.outside_url) leads to it.
 """
 
 from urllib.parse import quote

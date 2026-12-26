@@ -1,9 +1,11 @@
 import hashlib
+import os
 import time
 
 import pytest
 
 from hutkeeper import auth, projects
+
 
 COOKIE = "__Host-hutkeeper"
 
@@ -29,7 +31,22 @@ def person(name: str, role: str, outside: bool = False, confirmed: bool = True) 
 
 
 @pytest.fixture(autouse=True)
-def accounts(tmp_path, monkeypatch):
+def no_settings(tmp_path_factory, monkeypatch):
+    """Never the settings of a Hutkeeper on this machine: not from its config.env (the
+    command line reads it), nor from the environment, where a Claude session it runs has them."""
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+    def clear():
+        for name in [n for n in os.environ if n.startswith("HUTKEEPER_")]:
+            del os.environ[name]
+    before = {n: v for n, v in os.environ.items() if n.startswith("HUTKEEPER_")}
+    clear()
+    yield
+    clear()  # what cli.load_env put there
+    os.environ.update(before)
+
+
+@pytest.fixture(autouse=True)
+def accounts(no_settings, tmp_path, monkeypatch):
     """Never the real accounts: an empty store of its own for every test."""
     f = tmp_path / "accounts.db"
     monkeypatch.setenv("HUTKEEPER_ACCOUNTS", str(f))
