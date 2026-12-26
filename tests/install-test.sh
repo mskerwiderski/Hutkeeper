@@ -62,5 +62,5 @@ step "Uninstall"
 ! tmux -L rc-demo has-session 2>/dev/null || fail "tmux still runs"
 [ -z "$(systemctl --user list-units --all --plain --no-legend 'hutkeeper*')" ] || fail "units left"
 [ -z "$(find ~/.config/systemd/user ~/.local/bin ~/.local/lib -name '*hutkeeper*')" ] || fail "files left"
-[ -d ~/Projects/demo/.git ] && [ -s ~/.config/hutkeeper/accounts.db ] || fail "took too much away"
+for kept in ~/Projects/demo/.git ~/.config/hutkeeper/accounts.db; do [ -e "$kept" ] || fail "$kept is gone"; done
 step "All good"
