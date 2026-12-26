@@ -24,7 +24,7 @@ jobs:
           python-version: '3.13'
 
       - name: Dependencies (exactly uv.lock)
-        run: uv sync --frozen --extra dev
+        run: uv sync --locked --extra dev
 
       - name: ruff
         # Only the rules that mean a defect
@@ -34,12 +34,12 @@ jobs:
 
       - name: pytest
         run: |
-          uv run pytest -q 2>&1 | tee pytest.log
+          uv run --no-sync pytest -q 2>&1 | tee pytest.log
           grep -E "[0-9]+ passed" pytest.log || (echo "no test run found in log" && exit 1)
 
       - name: Static files in the package
         run: |
-          uv run python -c "import hutkeeper.web as w; assert (w.STATIC_DIR / 'ui/tokens.css').is_file(); print('static files in the package')"
+          uv run --no-sync python -c "import hutkeeper.web as w; assert (w.STATIC_DIR / 'ui/tokens.css').is_file(); print('static files in the package')"
 
   secrets:
     name: Secret scan
