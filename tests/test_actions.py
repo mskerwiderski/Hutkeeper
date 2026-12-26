@@ -22,7 +22,7 @@ def env(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / "Projects/A").mkdir(parents=True)
     (home / "Projects/B").mkdir(parents=True)
-    (home / ".claude.json").write_text(json.dumps({"projects": {
+    (home / ".claude.json").write_text(json.dumps({"hasCompletedOnboarding": True, "projects": {
         str(home / "Projects/A"): {"hasTrustDialogAccepted": True},
         str(home / "Projects/B"): {"hasTrustDialogAccepted": False}}}))
     monkeypatch.setattr(projects.Path, "home", lambda: home)
@@ -483,3 +483,112 @@ def test_soft_submit_reads_the_action_attribute():
     app.js posted to /[object HTMLInputElement] (2026-12-05, Start/Stop/Restart)."""
     js = (Path(web.__file__).parent / "static/app.js").read_text()
     assert ": form.action" not in js and "form.getAttribute('action')" in js
+
+
+# --- Claude's first questions (26 December 2026): signed in with `claude auth login`, never
+# started in a terminal - a resumed session waited there and never reached the app
+
+def _first_start(home, done):
+    d = json.loads((home / ".claude.json").read_text())
+    (home / ".claude.json").write_text(json.dumps({**d, "hasCompletedOnboarding": done}))
+
+
+@pytest.fixture
+def signed_in(env, monkeypatch):
+    monkeypatch.setattr(projects, "AUTH_TTL", 1e12)
+    monkeypatch.setattr(projects, "_auth", (time.monotonic(), {"loggedIn": True}))
+    monkeypatch.setattr(projects, "forget_auth", lambda: None)
+    _first_start(env[0], False)
+    return env
+
+
+def test_first_start_is_open_only_when_that_is_clear(signed_in, monkeypatch):
+    home, _ = signed_in
+    assert projects.first_start_open()
+    _first_start(home, True)
+    assert not projects.first_start_open()
+    (home / ".claude.json").write_text("{broken")
+    assert not projects.first_start_open()
+    (home / ".claude.json").unlink()
+    assert projects.first_start_open()
+    monkeypatch.setattr(projects, "_auth", (time.monotonic(), {}))
+    assert not projects.first_start_open()  # no answer about the login: no alarm
+
+
+def test_restart_does_not_end_sessions_that_could_not_come_back(signed_in, monkeypatch):
+    home, calls = signed_in
+    assert projects.remote_action("A", "restart")[0]  # nothing running: nothing to lose
+    calls.clear()
+    _session(home, "a", os.getpid(), SID1, "rc-A:@0.%0")
+    monkeypatch.setattr(projects, "run", lambda cmd, **kw: "")
+    ok, msg = projects.remote_action("A", "restart")
+    assert not ok and "first questions" in msg and calls == []
+    assert not projects.reconnect()[0] and calls == []
+    _first_start(home, True)
+    assert projects.remote_action("A", "restart")[0]
+    assert ["systemctl", "--user", "start", f"hutkeeper-resume@A:{SID1}"] in calls
+
+
+def test_a_session_waiting_at_a_question_shows_and_reconnects(signed_in, monkeypatch):
+    home, calls = signed_in
+    _first_start(home, True)
+    started = [time.time() - 10]
+
+    def run(cmd, **kw):
+        if "list-units" in cmd and cmd[-1] == "hutkeeper-resume@A:*":
+            return f"hutkeeper-resume@A:{SID1}.service loaded active running Claude session\n"
+        if "ActiveEnterTimestamp" in cmd:
+            return f"ActiveEnterTimestamp=@{started[0]:.0f}\n"
+        return "enabled" if "is-enabled" in cmd else "active" if "is-active" in cmd else ""
+
+    monkeypatch.setattr(projects, "run", run)
+    assert projects.sessions("A") == []  # it may still be starting
+    started[0] -= projects.BRIDGE_WITHIN
+    assert [(s.id, s.resumed, s.unconnected) for s in projects.sessions("A")] == [(SID1, True, True)]
+    assert projects.sessions("B") == []
+    monkeypatch.setattr(projects, "parse_pane", lambda pane: ("Ready", 0, 32, []))
+    assert projects.remote_state("A").unconnected == [SID1[:8]]
+    ok, msg = projects.reconnect()
+    assert ok and calls == [["systemctl", "--user", "restart", f"hutkeeper-resume@A:{SID1}"]]
+    _session(home, "a", os.getpid(), SID1, "rs-A:@0.%0")  # it goes on: once, from its own file
+    assert [s.unconnected for s in projects.sessions("A")] == [False]
+
+
+def test_the_terminal_asks_what_is_still_open(signed_in, monkeypatch):
+    home, calls = signed_in
+    monkeypatch.setattr(manage, "_first", False)
+    monkeypatch.setattr(manage, "login_running", lambda: False)
+    manage.login_start()  # signed in already: only the questions
+    assert "auth login" not in calls[-1][-1] and " claude;" in calls[-1][-1] and manage.login_asks_first()
+    assert not manage.login_done("")
+    _first_start(home, True)
+    assert manage.login_done("Trust this folder?")  # Claude would run on: done all the same
+    manage.login_start()  # signing in again, nothing else open
+    assert "auth login" in calls[-1][-1] and "&&" not in calls[-1][-1]
+    assert not manage.login_done("Paste code here") and manage.login_done(f"ok\n{manage.LOGIN_END}")
+    _first_start(home, False)
+    monkeypatch.setattr(projects, "_auth", (time.monotonic(), {"loggedIn": False}))
+    manage.login_start()  # a new machine: both, one after the other
+    assert "auth login --claudeai && timeout" in calls[-1][-1]
+
+
+def test_first_questions_on_the_pages(client, signed_in, monkeypatch):
+    home, calls = signed_in
+    assert "first questions" in client.get("/", headers=OWNER).text
+    page = client.get("/admin", headers=OWNER).text
+    assert "first questions open" in page and 'action="/admin/reconnect"' not in page
+    monkeypatch.setattr(manage, "_first", True)
+    monkeypatch.setattr(manage, "login_running", lambda: True)
+    monkeypatch.setattr(manage, "login_screen", lambda: "Choose <b> the text style")
+    page = client.get("/admin/login", headers=OWNER).text
+    assert "Choose &lt;b&gt; the text style" in page and 'name="key" value="enter"' in page
+    post = {"headers": {**OWNER, "Origin": f"https://{HOST}"}, "follow_redirects": False}
+    calls.clear()
+    assert client.post("/admin/login/key", data={"key": "down"}, **post).status_code == 303
+    client.post("/admin/login/key", data={"key": "C-c"}, **post)
+    assert calls == [["tmux", "-L", "claude-login", "send-keys", "-t", "login", "Down"]]
+    person("op@example.com", "operate")
+    r = client.post("/admin/login/key", data={"key": "enter"}, headers={**as_("op@example.com"), "Origin": f"https://{HOST}"})
+    assert r.status_code == 403 and len(calls) == 1
+    _first_start(home, True)
+    assert "first questions" not in client.get("/", headers=OWNER).text

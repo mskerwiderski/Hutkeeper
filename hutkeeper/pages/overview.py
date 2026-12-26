@@ -193,17 +193,21 @@ def _alert(text: str, action: str = "", level: str = "danger") -> str:
 
 
 def health_notice(ps: list[projects.Project], logged_out: bool, owner: bool = False,
-                  expires_in: float | None = None) -> str:
+                  expires_in: float | None = None, first_start: bool = False) -> str:
     """What systemd does not report: no login, units that restart without end, sessions
     and servers that lost the app, a login about to run out. The owner gets the fix
     (Admin) right in the warning."""
     notes = []
     sign_in = '<a class="btn btn-sm" href="/admin">Sign in…</a>' if owner else ""
-    fix = "" if logged_out or not owner else reconnect_button("/")
+    fix = "" if logged_out or first_start or not owner else reconnect_button("/")
     if logged_out:
         notes.append(_alert('<b>Claude is not signed in on this machine.</b> Running Remote Controls keep going, '
                             'but none can start: do not restart any until you have signed in again '
                             '(Admin, or <code>claude auth login</code> on this machine).', sign_in))
+    elif first_start:
+        notes.append(_alert("<b>Claude still has its first questions on this machine.</b> Until they are answered "
+                            "no session comes back after a restart.",
+                            '<a class="btn btn-sm" href="/admin">Answer…</a>' if owner else ""))
     elif expires_in is not None and expires_in <= projects.EXPIRY_WARN_DAYS:
         notes.append(_alert(f"<b>Claude's login on this machine runs out in {max(expires_in, 0):.0f} day(s).</b> "
                             "Sign in again before, or every session loses the app.", sign_in, "warn"))
@@ -295,7 +299,7 @@ def overview(request: Request) -> HTMLResponse:
     body = (_projects_selbar() if operate else "") + (
                 '<div class="tablehead pagehead"><div><h1>Projects</h1>'
                 + live_box(f'<p class="subtitle">{sub}</p>', "live-sub") + f'</div>{tools}</div>'
-                + live_box(f'{health_notice(ps, projects.logged_out(), auth.role_of(login) == "owner", projects.expires_in_days())}'
+                + live_box(f'{health_notice(ps, projects.logged_out(), auth.role_of(login) == "owner", projects.expires_in_days(), projects.first_start_open())}'
                            f'{system_card(projects.system(), len(ps), running)}')
                 + (FILTER_BAR.format(icon=SEARCH_ICON) if ps else "")
                 + live_box(cards + hint, "live-cards")

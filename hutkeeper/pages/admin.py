@@ -165,13 +165,15 @@ def claude_cards() -> str:
     """Admin: Claude's login on this machine and what lost the app, with the two fixes -
     sign in again (in the page) and Reconnect."""
     s, out = projects.auth_status(), projects.logged_out()
-    days, when = projects.expires_in_days(), projects.login_expires()
+    days, when, first = projects.expires_in_days(), projects.login_expires(), projects.first_start_open()
     if out:
         state = '<span class="badge danger">not signed in</span>'
         who_ = '<p class="muted small">Running Remote Controls keep going, but nothing new can start.</p>'
     elif s.get("loggedIn"):
         soon = days is not None and days <= projects.EXPIRY_WARN_DAYS
         state = f'<span class="badge {"warn" if soon else "ok"}">signed in</span>'
+        if first:
+            state = '<span class="badge danger">first questions open</span>'
         rows = [("Account", esc(s.get("email", "–"))),
                 ("Plan", esc(" · ".join(str(x) for x in (s.get("subscriptionType"), s.get("planTier")) if x) or "–")),
                 ("Valid until", f'{when.astimezone():%-d %b %Y, %H:%M} · {max(days, 0):.0f} d' if when and days is not None
@@ -180,12 +182,15 @@ def claude_cards() -> str:
     else:
         state = '<span class="badge muted">unknown</span>'
         who_ = '<p class="muted small">claude auth status gave no clear answer.</p>'
+    why = ('Claude is signed in, but was never started in a terminal here and still has its first questions. '
+           'Until they are answered no session comes back after a restart. It takes a minute.' if first else
+           'When it runs out, every session loses the app. Sign in here: '
+           'Claude shows a link, you sign in there and paste the code back.')
+    label = "Answer Claude\'s first questions…" if first else "Sign in…" if out else "Sign in again…"
     login_card = (f'<div class="card"><h3 class="first">Login {state}</h3>{who_}'
-                  '<p class="muted small">When it runs out, every session loses the app. Sign in here: '
-                  'Claude shows a link, you sign in there and paste the code back.</p>'
+                  f'<p class="muted small">{why}</p>'
                   '<div class="actions"><form method="post" action="/admin/login/start" class="inline">'
-                  f'<button{"" if out else " class=btn-ghost"}>{"Sign in…" if out else "Sign in again…"}'
-                  '</button></form></div></div>')
+                  f'<button{"" if out or first else " class=btn-ghost"}>{label}</button></form></div></div>')
     ps = projects.all_projects()
     running = sum(p.remote.active for p in ps)
     bad = []
@@ -201,7 +206,7 @@ def claude_cards() -> str:
     state = (f'<span class="badge danger">{len(bad)} lost</span>' if bad else '<span class="badge ok">all connected</span>')
     listing = (f'<ul class="lostlist">{"".join(bad)}</ul>' if bad else
                f'<p class="muted small">{running} Remote Control(s) running, every session reaches the app.</p>')
-    fix = ('<button class="btn-ghost" disabled title="Sign in first">Reconnect</button>' if out else
+    fix = ('<button class="btn-ghost" disabled title="First see to Claude\'s login">Reconnect</button>' if out or first else
            reconnect_button("/admin", "Reconnect", "" if bad else "btn-ghost"))
     conn_card = (f'<div class="card"><h3 class="first">Connection to the app {state}</h3>{listing}'
                  '<p class="muted small">Reconnect restarts what lost the app, the clean way (systemd): '
@@ -229,12 +234,12 @@ RC.page(signal => {
       const d = await r.json();
       box.textContent = d.screen || (d.running ? '' : '(the sign-in has ended)');
       box.scrollTop = box.scrollHeight;
-      state.textContent = d.signed_in ? 'signed in' : d.running ? 'waiting for you' : 'ended';
-      state.className = 'badge ' + (d.signed_in ? 'ok' : d.running ? 'warn' : 'muted');
+      state.textContent = d.done ? 'done' : d.running ? 'waiting for you' : 'ended';
+      state.className = 'badge ' + (d.done ? 'ok' : d.running ? 'warn' : 'muted');
       const html = d.links.map(u => `<a class="btn" href="${u.replace(/"/g, '&quot;')}" target="_blank"
         rel="noopener noreferrer">Open the sign-in page</a>`).join('');
       if (html !== shown) links.innerHTML = shown = html;
-      if (d.signed_in && d.screen.includes('[sign-in ended]'))  // done: close it, back to Admin
+      if (d.done)  // close it, back to Admin
         RC.go('/admin/login/cancel', {method: 'POST', body: new URLSearchParams()});
     } catch (e) { /* keep the last screen */ }
   }
@@ -249,21 +254,28 @@ def admin_login_page(request: Request) -> HTMLResponse:
         return bad
     if not manage.login_running():
         return back("/admin", "No sign-in running - start it under Claude on this machine.")
+    first = manage.login_asks_first()
+    questions = ('<li><b>Claude\'s first questions</b>: how it shows colours, then its security notes. Read them and '
+                 'answer with the keys below the terminal; the page closes by itself after the last one.</li>'
+                 if first else "")
+    keys = ('<form method="post" action="/admin/login/key" class="keys">' + "".join(
+        f'<button class="btn-ghost" name="key" value="{k}">{label}</button>'
+        for k, label in (("up", "↑"), ("down", "↓"), ("enter", "Enter"))) + "</form>" if first else "")
     body = f"""<div class="tablehead"><h1>Sign Claude in</h1>
 <span id="term-state" class="badge muted">…</span></div>
 <ol class="setup steps"><li><b>Open the sign-in page</b> - it opens in a new tab; sign in with Claude's account.</li>
 <li>It shows a <b>code</b>: copy it and paste it below.</li>
-<li>Done when the terminal says so - Reconnect then brings back what lost the app.</li></ol>
+{questions}<li>Done when the terminal says so - Reconnect then brings back what lost the app.</li></ol>
 <div class="actions" id="login-links"></div>
 <form method="post" action="/admin/login/code" class="card narrow stack codeform">
 <label>Code from the sign-in page<input name="code" required autocomplete="off" autocapitalize="off"
  spellcheck="false" placeholder="paste it here"></label>
 <div class="actions"><button>Send code</button></div></form>
-<pre class="term" id="term"></pre>
+<pre class="term" id="term">{esc(manage.login_screen())}</pre>{keys}
 <div class="actions"><form method="post" action="/admin/login/cancel" class="inline">
 <button class="btn-ghost">Close</button></form></div>
-<p class="hint">This is <span class="mono">claude auth login</span> in a terminal on this machine. Hutkeeper passes
-on only the code you paste; the terminal ends by itself after {manage.LOGIN_MAX // 60} minutes.</p>{LOGIN_JS}"""
+<p class="hint">This is Claude in a terminal on this machine. Hutkeeper passes on only the code you paste
+and the keys you click; the terminal ends by itself after {manage.LOGIN_MAX // 60} minutes.</p>{LOGIN_JS}"""
     return page("Sign Claude in", body, login, here="/admin", flash=flash_of(request))
 
 
@@ -275,7 +287,7 @@ def admin_login_screen(request: Request) -> JSONResponse:
     projects.forget_auth()
     return JSONResponse({"running": manage.login_running(), "screen": screen,
                          "links": sorted(set(re.findall(r"https://[^\s\"'<>]+", screen))),
-                         "signed_in": not projects.logged_out() and bool(projects.auth_status().get("loggedIn"))})
+                         "done": manage.login_done(screen)})
 
 
 async def admin_login_start(request: Request):
@@ -294,13 +306,22 @@ async def admin_login_code(request: Request):
     return back("/admin/login", "Code sent - watch the terminal." if ok else msg)
 
 
+async def admin_login_key(request: Request):
+    login, form, bad = await owner_action(request)
+    if bad:
+        return bad
+    ok, msg = await run_in_threadpool(manage.login_key, str(form.get("key", "")))
+    return back("/admin/login", "" if ok else msg)
+
+
 async def admin_login_cancel(request: Request):
     login, form, bad = await owner_action(request)
     if bad:
         return bad
     ok, msg = await run_in_threadpool(manage.login_cancel)
     if not projects.logged_out() and projects.auth_status().get("loggedIn"):
-        msg = "Claude is signed in. Reconnect brings back what lost the app."
+        msg = ("Claude is signed in, but its first questions are still open." if projects.first_start_open()
+               else "Claude is signed in. Reconnect brings back what lost the app.")
     return back("/admin", msg)
 
 

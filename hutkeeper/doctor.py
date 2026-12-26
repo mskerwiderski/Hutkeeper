@@ -64,6 +64,9 @@ def claude_login() -> Check:
     if s.get("authMethod", "claude.ai") != "claude.ai":
         return Check(BAD, f"Claude is signed in with {s['authMethod']}; Remote Control needs a claude.ai account",
                      "claude auth login")
+    if not projects.first_start_done():
+        return Check(BAD, "Claude still has its first questions - no session would come back after a restart",
+                     "start claude once and answer them (leave with /exit) - or in Hutkeeper, under Admin")
     return Check(OK, "Claude is signed in")
 
 

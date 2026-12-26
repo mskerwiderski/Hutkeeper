@@ -188,10 +188,17 @@ def setup_cancel(name: str) -> tuple[bool, str]:
 # signs it in again. It shows a link to open in a browser; there one signs in
 # and gets a code to paste back. The page shows that terminal and the owner
 # pastes the code - Hutkeeper passes on exactly that, nothing it makes up.
+# Where Claude never ran in a terminal, its first questions follow in the same
+# terminal (projects.first_start_done), answered with the keys below it.
 
 LOGIN_SOCK = "claude-login"
 LOGIN_MAX = 900  # seconds; an abandoned sign-in ends itself (SIGINT = Ctrl-C)
+LOGIN_END = "[sign-in ended]"
+LOGIN_KEYS = {"up": "Up", "down": "Down", "enter": "Enter"}
 LOGIN_CODE_RE = re.compile(r"^[A-Za-z0-9#._~-]{8,512}\Z")
+
+
+_first = False  # the terminal also asks Claude's first questions
 
 
 def login_running() -> bool:
@@ -199,20 +206,48 @@ def login_running() -> bool:
 
 
 def login_start() -> tuple[bool, str]:
+    global _first
     if login_running():
         return True, ""
+    projects.forget_auth()
+    _first = not projects.first_start_done()
+    limit = f"timeout --foreground -s INT {LOGIN_MAX}"
+    steps = [f"{limit} claude auth login --claudeai"] if not projects.first_start_open() else []
+    if _first:
+        steps.append(f"{limit} claude")
+    # a folder of its own: Claude's first questions come before the one whether to trust it,
+    # and that one is never answered here
+    where = projects.ledger_file().parent / "first-start"
+    where.mkdir(parents=True, exist_ok=True)
     # the screen stays a minute after Claude ends, so the page can show how it went.
     # --foreground: else timeout puts Claude in a background process group, and the
     # kernel stops it at its first touch of the terminal - the page stays empty
-    cmd = (f"timeout --foreground -s INT {LOGIN_MAX} claude auth login --claudeai; "
-           "echo; echo '[sign-in ended]'; sleep 60")
+    cmd = f"{' && '.join(steps)}; echo; echo '{LOGIN_END}'; sleep 60"
     return projects.act(["tmux", "-L", LOGIN_SOCK, "new-session", "-d", "-s", "login",
-                         "-x", "200", "-y", "50", "-c", str(Path.home()), cmd])
+                         "-x", "200", "-y", "50", "-c", str(where), cmd])
 
 
 def login_screen() -> str:
     """-J joins what tmux wrapped: the sign-in link is longer than a line."""
     return projects.run(["tmux", "-L", LOGIN_SOCK, "capture-pane", "-p", "-J", "-t", "login"])
+
+
+def login_asks_first() -> bool:
+    return _first
+
+
+def login_done(screen: str) -> bool:
+    """Signed in and nothing left to ask. After its first questions Claude would run on."""
+    return (projects.auth_status().get("loggedIn") is True and projects.first_start_done()
+            and (_first or LOGIN_END in screen))
+
+
+def login_key(key: str) -> tuple[bool, str]:
+    if key not in LOGIN_KEYS:
+        return False, "Not allowed."
+    if not login_running():
+        return False, "The terminal has ended - start it again."
+    return projects.act(["tmux", "-L", LOGIN_SOCK, "send-keys", "-t", "login", LOGIN_KEYS[key]])
 
 
 def login_code(code: str) -> tuple[bool, str]:

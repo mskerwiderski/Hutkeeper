@@ -20,6 +20,7 @@ def machine(monkeypatch, tmp_path):
     monkeypatch.setattr(doctor.shutil, "which", lambda name: name if name in has else None)
     monkeypatch.setattr(projects, "act", lambda cmd, **kw: (True, said.get(" ".join(cmd[:2]), "")))
     monkeypatch.setattr(projects, "auth_status", lambda: login)
+    monkeypatch.setattr(projects, "first_start_done", lambda: True)
     monkeypatch.setattr(doctor, "probe", lambda base: "")
     monkeypatch.setattr(outside, "node", lambda: outside.Node(False, False, "", "", False))
     monkeypatch.setattr(cli.Path, "home", lambda: tmp_path)
@@ -51,6 +52,13 @@ def test_what_else_can_be_wrong(machine, capsys):
     for text in ("no Remote Control", "enable-linger", "hutkeeper.service is failed", "who commits", "api_key",
                  "hutkeeper setup-code", "4 things to fix"):
         assert text in out, text
+
+
+def test_claude_never_started_in_a_terminal(machine, monkeypatch, capsys):
+    person("anna", "owner")
+    monkeypatch.setattr(projects, "first_start_done", lambda: False)
+    assert cli.main(["doctor"]) == 1
+    assert "first questions" in capsys.readouterr().out
 
 
 def test_files_from_outside(machine, monkeypatch):

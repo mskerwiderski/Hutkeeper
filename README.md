@@ -46,11 +46,14 @@ sudo apt install python3-venv tmux git gh poppler-utils
 sudo loginctl enable-linger $USER     # keeps it running when you are logged out
 ```
 
-**2. Claude Code**, [installed](https://code.claude.com/docs/en/setup) and signed in:
+**2. Claude Code**, [installed](https://code.claude.com/docs/en/setup) and signed in.
+Start it once and answer its first questions (colours, sign-in, security notes); when it
+asks whether to trust the folder, you can leave. `claude auth login` alone does not ask
+them, and a session would later wait there instead of going on:
 
 ```
 curl -fsSL https://claude.ai/install.sh | bash
-claude auth login
+claude
 ```
 
 **3. The way in.** Hutkeeper listens on `127.0.0.1:8790` only. Pick one:

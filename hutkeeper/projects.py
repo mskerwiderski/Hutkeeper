@@ -278,7 +278,20 @@ def sessions(name: str) -> list[Session]:
         out.append(Session(sid, titles.get(sid) or str(d.get("name", "")), str(d.get("status", "")), resumed,
                            _unconnected(d) or _dropped(screen), screen,
                            app_id(str(d.get("bridgeSessionId") or ""))))
-    return out
+    known = {s.id for s in out}
+    return out + [s for s in _stuck(name) if s.id not in known]
+
+
+def _stuck(name: str) -> list[Session]:
+    """Resumed sessions that stand at a question before Claude has really started (the ones
+    of its very first start, 26 December 2026): it runs, but writes no file about itself
+    yet. Only past the time a healthy start needs."""
+    units = run(["systemctl", "--user", "list-units", "--plain", "--no-legend", "--state=active",
+                 f"hutkeeper-resume@{name}:*"])
+    ids = [m[1] for m in re.finditer(rf"^hutkeeper-resume@{re.escape(name)}:([0-9a-f-]+)\.service\s", units, re.M)]
+    live, titles = live_ids() if ids else set(), session_titles(name) if ids else {}
+    return [Session(i, titles.get(i, ""), "", True, True) for i in ids if i not in live
+            and time.time() - started_at(resume_unit(name, i)) > BRIDGE_WITHIN]
 
 
 def resume_unit(name: str, sid: str) -> str:
@@ -416,6 +429,23 @@ def logged_out() -> bool:
     return auth_status().get("loggedIn") is False
 
 
+def first_start_done() -> bool:
+    """Claude's questions at its very first start in a terminal (colours, security notes) are
+    answered. `claude auth login` does not ask them and Remote Control runs without, but a
+    resumed session is a Claude in a terminal: it would wait there, never to reach the app."""
+    data = _json(Path.home() / ".claude.json")
+    return data is None or data.get("hasCompletedOnboarding") is True  # None: unreadable, no alarm
+
+
+def first_start_open() -> bool:
+    """Signed in, but those questions are still open. No clear answer is no alarm."""
+    return not first_start_done() and auth_status().get("loggedIn") is True
+
+
+FIRST_START = ("Claude has not been started in a terminal on this machine yet and still has its first "
+               "questions - a session could not go on. Answer them once under Admin, then try again.")
+
+
 def login_expires() -> datetime | None:
     s = auth_status()
     try:
@@ -461,6 +491,8 @@ def reconnect() -> tuple[bool, str]:
     forget_auth()
     if logged_out():
         return False, "Claude is not signed in on this machine - sign in first, then reconnect."
+    if first_start_open():
+        return False, FIRST_START
     trusted, done, failed = trusted_dirs(), [], []
     for name in project_names():
         r = remote_state(name, trusted)
@@ -590,6 +622,8 @@ def _restart(name: str) -> tuple[bool, str]:
     """Called with _ledger_lock held: a round of sync_sessions() in between would find
     the server's sessions ended and archived (by this machine) and resume them a second time."""
     back = [s for s in sessions(name) if not s.resumed]
+    if back and first_start_open():
+        return False, FIRST_START
     ok, out = act(["systemctl", "--user", "restart", f"hutkeeper-rc@{name}.service"])
     if not ok:
         return ok, out
@@ -857,7 +891,8 @@ def sync_sessions() -> list[str]:
             elif st == "archived" and not e.get("machine_ended"):
                 e["state"] = "archived"
                 log.append(f"{n}: session {i[:8]} archived in the app - in the archive")
-            elif st and now - e.get("tried", 0) >= RETRY_AFTER and not logged_out() \
+            elif st and now - e.get("tried", 0) >= RETRY_AFTER \
+                    and not logged_out() and not first_start_open() \
                     and run(["systemctl", "--user", "is-enabled", f"hutkeeper-rc@{n}.service"]).strip() == "enabled":
                 if e.get("tries", 0) >= TRIES:
                     e["state"] = "archived"
@@ -898,6 +933,8 @@ def activate(name: str, sid: str) -> tuple[bool, str]:
         return False, "It is running already."
     if logged_out():
         return False, "Claude is not signed in on this machine - sign in first (Admin)."
+    if first_start_open():
+        return False, FIRST_START
     with _ledger_lock:
         led = _ledger()
         e = led.setdefault(name, {}).setdefault(sid, {})

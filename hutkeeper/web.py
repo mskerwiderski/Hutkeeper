@@ -27,7 +27,7 @@ from .pages.files import (
     file_or_folder, files_delete, files_empty, files_mkdir, files_page, files_rename, files_restore,
     files_trash_page, files_trashed, files_upload, files_zip)
 from .pages.admin import (
-    admin_login_cancel, admin_login_code, admin_login_page, admin_login_screen, admin_login_start,
+    admin_login_cancel, admin_login_code, admin_login_key, admin_login_page, admin_login_screen, admin_login_start,
     account_action, admin_page, admin_reconnect, admin_timezone)
 from .pages.outside import (
     outside_connect, outside_end, outside_funnel, outside_page, outside_switch, signins_allow,
@@ -91,6 +91,7 @@ pages = Starlette(lifespan=lifespan, routes=[
     Route("/admin/login/screen", admin_login_screen),
     Route("/admin/login/start", admin_login_start, methods=["POST"]),
     Route("/admin/login/code", admin_login_code, methods=["POST"]),
+    Route("/admin/login/key", admin_login_key, methods=["POST"]),
     Route("/admin/login/cancel", admin_login_cancel, methods=["POST"]),
     Route("/outside", outside_page),
     Route("/outside/switch", outside_switch, methods=["POST"]),
