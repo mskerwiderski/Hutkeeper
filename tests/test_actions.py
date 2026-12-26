@@ -36,7 +36,7 @@ def env(tmp_path, monkeypatch):
 def test_remote_action_runs_systemctl(env):
     _, calls = env
     assert projects.remote_action("A", "restart") == (True, "")
-    assert calls == [["systemctl", "--user", "restart", "hutkeeper-rc@A"]]
+    assert calls == [["systemctl", "--user", "restart", "hutkeeper-rc@A.service"]]
 
 
 def test_remote_action_refuses_untrusted_bad_names_unknown_actions(env):
@@ -47,7 +47,7 @@ def test_remote_action_refuses_untrusted_bad_names_unknown_actions(env):
     for name in ("../A", "C", ".claude", ""):
         assert not projects.remote_action(name, "on")[0]
     assert not projects.remote_action("A", "kill")[0]
-    assert calls == [["systemctl", "--user", "disable", "--now", "hutkeeper-rc@B"],
+    assert calls == [["systemctl", "--user", "disable", "--now", "hutkeeper-rc@B.service"],
                      ["systemctl", "--user", "stop", "hutkeeper-resume@B:*"]]
 
 
@@ -61,7 +61,7 @@ def test_post_from_own_page(client, env):
     r = client.post("/project/A/rc", data={"action": "restart"}, follow_redirects=False,
                     headers={**OWNER, "Origin": f"https://{HOST}"})
     assert r.status_code == 303 and "restarted" in r.headers["location"]
-    assert calls == [["systemctl", "--user", "restart", "hutkeeper-rc@A"]]
+    assert calls == [["systemctl", "--user", "restart", "hutkeeper-rc@A.service"]]
 
 
 def test_post_from_other_site_is_refused(client, env):
@@ -118,9 +118,9 @@ def test_setup_keys_are_a_fixed_set(env, monkeypatch):
     _, calls = env
     monkeypatch.setattr(manage, "setup_running", lambda name: True)
     assert manage.setup_key("B", "y")[0]
-    assert calls[-1] == ["tmux", "-L", "rc-setup-B", "send-keys", "-t", "setup", "y", "Enter"]
+    assert calls[-1] == ["tmux", "-L", "setup-B", "send-keys", "-t", "setup", "y", "Enter"]
     assert manage.setup_key("B", "down")[0]
-    assert calls[-1] == ["tmux", "-L", "rc-setup-B", "send-keys", "-t", "setup", "Down"]
+    assert calls[-1] == ["tmux", "-L", "setup-B", "send-keys", "-t", "setup", "Down"]
     for bad in ("C-c", "yes", "y; rm", "", "Escape"):
         assert not manage.setup_key("B", bad)[0]
     assert not manage.setup_key("../B", "y")[0]
@@ -222,7 +222,7 @@ def test_restart_resumes_the_sessions(env):
     _session(home, "b", os.getpid(), SID2, "rs-A:@0.%0")  # resumed already: stays
     ok, msg = projects.remote_action("A", "restart")
     assert ok and "1 session(s) resumed" in msg
-    assert calls == [["systemctl", "--user", "restart", "hutkeeper-rc@A"],
+    assert calls == [["systemctl", "--user", "restart", "hutkeeper-rc@A.service"],
                      ["systemctl", "--user", "start", f"hutkeeper-resume@A:{SID1}"]]
 
 
@@ -403,8 +403,8 @@ def test_login_code_is_checked_and_passed_on_literally(env, monkeypatch):
     assert not manage.login_code("short")[0]
     code = "AbCdEf12345#state-xyz_9"
     assert manage.login_code(f"  {code}\n") == (True, "")
-    assert calls[-2:] == [["tmux", "-L", "rc-login", "send-keys", "-t", "login", "-l", code],
-                          ["tmux", "-L", "rc-login", "send-keys", "-t", "login", "Enter"]]
+    assert calls[-2:] == [["tmux", "-L", "claude-login", "send-keys", "-t", "login", "-l", code],
+                          ["tmux", "-L", "claude-login", "send-keys", "-t", "login", "Enter"]]
 
 
 def test_delete_stops_when_remote_control_stays_on(env, monkeypatch):
@@ -425,8 +425,8 @@ def test_remote_control_without_a_folder_is_switched_off(env, monkeypatch):
     assert projects.drop_orphans() == [] and calls == []  # the first round only notes it
     (home / "Projects/Moving").mkdir()
     assert projects.drop_orphans() == ["Gone: folder is gone - Remote Control switched off"]
-    assert calls == [["systemctl", "--user", "disable", "hutkeeper-rc@Gone"],
-                     ["systemctl", "--user", "stop", "hutkeeper-rc@Gone"],
+    assert calls == [["systemctl", "--user", "disable", "hutkeeper-rc@Gone.service"],
+                     ["systemctl", "--user", "stop", "hutkeeper-rc@Gone.service"],
                      ["systemctl", "--user", "stop", "hutkeeper-resume@Gone:*"]]
 
 

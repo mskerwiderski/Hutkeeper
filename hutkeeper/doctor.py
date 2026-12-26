@@ -129,6 +129,8 @@ def address() -> Check:
         return Check(NOTE, "HUTKEEPER_URL is not set - you get in through an SSH tunnel only", WAY_IN)
     if not re.fullmatch(r"https?://[^/\s]+", url):
         return Check(BAD, f"HUTKEEPER_URL={url} is not an address like https://hut.example.com", WAY_IN)
+    if url.startswith("http:") and not re.match(r"http://(localhost|127\.0\.0\.1)(:|$)", url):
+        return Check(BAD, f"{url}: nobody can sign in without https://", WAY_IN)
     wrong = probe(url)
     return Check(BAD, f"{url}: {wrong}", WAY_IN) if wrong else Check(OK, f"{url} leads here, passkeys work there")
 

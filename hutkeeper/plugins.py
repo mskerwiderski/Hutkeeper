@@ -29,7 +29,7 @@ class Plugin:
 
     @property
     def outdated(self) -> bool:
-        return bool(self.latest) and version_key(self.latest) > version_key(self.version)
+        return bool(self.latest) and isinstance(self.latest, str) and version_key(self.latest) > version_key(self.version)
 
 
 @dataclass

@@ -9,8 +9,8 @@ from starlette.responses import HTMLResponse
 
 from .. import auth, cloud, manage, plugins, projects, transcripts
 from .base import (
-    LIVE_SCRIPT, SEARCH_ICON, ago, back, denied, esc, guard, human_size, live_box,
-    machine_mode_text, mode_options, page, who)
+    LIVE_SCRIPT, SEARCH_ICON, ago, back, denied, esc, flash_of, guard, human_size, live_box, machine_mode_text,
+    mode_options, page, who)
 
 
 def remote_cell(r: projects.Remote) -> str:
@@ -50,6 +50,8 @@ def sessions_cell(p: projects.Project, operate: bool = False) -> str:
 
 
 def git_cell(g: projects.Git) -> str:
+    if not g.asked:
+        return '<span class="muted">not trusted yet</span>'
     if not g.repo:
         return '<span class="badge muted">no git</span>'
     bits = [f'<span class="mono">{esc(g.branch)}</span>']
@@ -239,7 +241,7 @@ def _tags(p: projects.Project) -> str:
     r, g = p.remote, p.git
     tags = (("running", r.active), ("sessions", bool(r.used or r.resumed)),
             ("attention", _status(r) in ("danger", "warn")),
-            ("changes", bool(g.changes or g.ahead or (g.repo and not g.upstream))))
+            ("changes", bool(g.changes or g.ahead or (g.repo and g.asked and not g.upstream))))
     return " ".join(t for t, on in tags if on)
 
 
@@ -299,7 +301,7 @@ def overview(request: Request) -> HTMLResponse:
                 + live_box(cards + hint, "live-cards")
                 + f'<p class="hint">Folders in {esc(projects.root())}. {MODE_TEXT} {machine_mode_text()}</p>'
                 + LIVE_SCRIPT + (PROJECTS_JS if operate else "") + "<script>RC.filter()</script>")
-    return page("Projects", body, login, flash=request.query_params.get("msg", ""), full=True)
+    return page("Projects", body, login, flash=flash_of(request), full=True)
 
 
 def project_title(p: projects.Project, operate: bool) -> str:

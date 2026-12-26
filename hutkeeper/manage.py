@@ -18,7 +18,7 @@ TRASH = ".trash"
 # What "Clone a URL" takes: https without a password in it, or ssh. Nothing
 # else - git also knows transports that run a command (ext::).
 CLONE_URL_RE = re.compile(r"^(https://[A-Za-z0-9.-]+(:\d+)?/[^\s@]+"
-                          r"|ssh://[A-Za-z0-9][^\s]*|[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.-]*:[^\s-][^\s]*)$")
+                          r"|ssh://[A-Za-z0-9][^\s]*|[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.-]*:[^\s-][^\s]*)\Z")
 _github_user = ""
 
 
@@ -111,7 +111,7 @@ SETUP_MAX = 900  # seconds; an abandoned setup ends itself (SIGINT = Ctrl-C)
 
 
 def _sock(name: str) -> str:
-    return f"rc-setup-{name}"
+    return f"setup-{name}"  # not rc-…: that is a project's own
 
 
 def _project_dir(name: str) -> Path | None:
@@ -189,9 +189,9 @@ def setup_cancel(name: str) -> tuple[bool, str]:
 # and gets a code to paste back. The page shows that terminal and the owner
 # pastes the code - Hutkeeper passes on exactly that, nothing it makes up.
 
-LOGIN_SOCK = "rc-login"
+LOGIN_SOCK = "claude-login"
 LOGIN_MAX = 900  # seconds; an abandoned sign-in ends itself (SIGINT = Ctrl-C)
-LOGIN_CODE_RE = re.compile(r"^[A-Za-z0-9#._~-]{8,512}$")
+LOGIN_CODE_RE = re.compile(r"^[A-Za-z0-9#._~-]{8,512}\Z")
 
 
 def login_running() -> bool:
@@ -246,6 +246,8 @@ def login_cancel() -> tuple[bool, str]:
 
 def unsaved_work(g: projects.Git) -> list[str]:
     """What would be lost if the folder were gone (GitHub only has what was pushed)."""
+    if not g.asked:
+        return ["not trusted yet - whether all of it is on GitHub was not checked"]
     if not g.repo:
         return ["not a git repository - nothing of it is on GitHub"]
     why = []
@@ -266,7 +268,7 @@ def delete(name: str, confirm: str, accept_loss: bool) -> tuple[bool, str]:
         return False, "Type the project name to confirm."
     if unsaved_work(projects.git_state(path)) and not accept_loss:
         return False, f"{name} has unsaved work - tick the box to delete it anyway."
-    ok, out = projects.act(["systemctl", "--user", "disable", "--now", f"hutkeeper-rc@{name}"])
+    ok, out = projects.act(["systemctl", "--user", "disable", "--now", f"hutkeeper-rc@{name}.service"])
     if not ok:  # else its unit would keep starting without a folder
         return False, f"Remote Control for {name} could not be switched off, nothing deleted: {out}"
     projects.stop_resumed(name)

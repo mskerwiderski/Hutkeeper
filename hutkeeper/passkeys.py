@@ -28,7 +28,7 @@ from webauthn.helpers.structs import (
 from . import auth, config
 
 CHALLENGE_SECONDS = 300
-MAX_CHALLENGES = 500
+MAX_CHALLENGES = 500      # for each purpose: signing in, which anybody may start, never crowds out the rest
 _challenges: dict[str, tuple[bytes, str, float]] = {}   # id -> challenge, what for, until
 _lock = threading.Lock()
 
@@ -56,8 +56,9 @@ def _remember(challenge: bytes, purpose: str) -> str:
     with _lock:
         for k in [k for k, v in _challenges.items() if v[2] < now]:
             del _challenges[k]
-        while len(_challenges) >= MAX_CHALLENGES:
-            del _challenges[next(iter(_challenges))]
+        same = [k for k, v in _challenges.items() if v[1].split("|")[0] == purpose.split("|")[0]]
+        for k in same[:max(0, len(same) - MAX_CHALLENGES + 1)]:
+            del _challenges[k]
         _challenges[cid] = (challenge, purpose, now + CHALLENGE_SECONDS)
     return cid
 
@@ -70,10 +71,18 @@ def _recall(cid: object, purpose: str) -> bytes:
     return challenge
 
 
+def _origin(url: str) -> tuple:
+    u = urlparse(url)
+    return u.scheme, u.hostname, u.port or {"https": 443, "http": 80}.get(u.scheme)
+
+
 def _here(request: Request) -> tuple[str, str]:
     """(host, origin). The origin is what the browser says: the gate let only
-    our own through (base.same_origin), it just has to be a safe one."""
+    our own through (base.same_origin). At the host of HUTKEEPER_URL it has to
+    be that address, not another program's port on the same machine."""
     host, origin = host_of(request), request.headers.get("origin", "")
+    if host and host == urlparse(config.url()).hostname and _origin(origin) != _origin(config.url()):
+        host = None
     if host is None or not (origin.startswith("https://") or host == "localhost"):
         raise Refused("Passkeys do not work at this address.")
     return host, origin

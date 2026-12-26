@@ -17,8 +17,16 @@ Hutkeeper steers Claude Code as your Linux user. So the question is who gets in:
   and all shared files, but not what was said in a session. It changes nothing.
 - **Whoever has a shell as your Linux user** owns Hutkeeper anyway
   (`hutkeeper reset-access`), and so does root.
-- **Other users of the machine** reach the port on `127.0.0.1` as well; they
-  meet the same sign-in as everybody.
+- **Other users of the machine** reach the port on `127.0.0.1` as well and meet
+  the same sign-in as everybody. But while Hutkeeper is stopped or restarts, one
+  of them could take the port and stand in for it. Do not share the machine with
+  people you do not trust.
+- **Other programs at the same host name**, on another port, get Hutkeeper's cookie
+  from the browser. Give Hutkeeper a name of its own, or serve nothing beside it
+  that you do not trust.
+- **A project you clone** is somebody's code. Until you trust its folder, Hutkeeper
+  runs no git command in it and starts no session there. What it may do
+  afterwards is up to Claude.
 
 ## How the way in is guarded
 
@@ -27,7 +35,8 @@ Hutkeeper steers Claude Code as your Linux user. So the question is who gets in:
   link and the styles (`hutkeeper/gate.py`; the tests walk every route).
 - The first account needs a code from the terminal.
 - Passkeys with user verification; passwords as scrypt hashes, attempts
-  limited per name and address. No sign-up, no reset by mail.
+  limited per name and address (IPv6: per /64). Somebody with many addresses can
+  lock the password of a name for 15 minutes, never its passkeys. No sign-up, no reset by mail.
 - The session cookie is `HttpOnly`, `Secure`, `SameSite=Lax`, bound to the host
   (over `http://localhost` without `Secure`). Only its SHA-256 is stored, as
   with one-time links.
@@ -38,10 +47,9 @@ Hutkeeper steers Claude Code as your Linux user. So the question is who gets in:
 
 **Files from outside** is off unless an owner switches it on. It is a process of
 its own that has only the pages of the shared files (`hutkeeper/outside_web.py`),
-behind the same gate. A browser out there names an account and shows a code, and
-that account lets it in from Hutkeeper; no password is typed there. The page
-answers the same whether the account exists or not, and limits requests per
-address and name. Such a session counts for the shared files only, has the role
+behind the same gate. A browser out there shows a code, and somebody signed in to
+Hutkeeper types it there; no password is typed out there. Nobody out there can
+ask for anything, fill a list or learn which accounts exist. Such a session counts for the shared files only, has the role
 of its account, and ends with the browser, after 12 hours at the latest, or as
 soon as the account loses the right.
 

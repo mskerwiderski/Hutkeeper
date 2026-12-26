@@ -7,7 +7,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
 from .. import projects, transcripts
-from .base import ago, back, confirm_attr, esc, guard, human_size, operator_page, page
+from .base import ago, back, confirm_attr, esc, flash_of, guard, human_size, operator_page, page
 
 
 # --- a project's stored sessions: look at them, delete them ---------------------
@@ -73,7 +73,7 @@ def sessions_page(request: Request) -> HTMLResponse:
             'every session on this machine and removes it by itself after 30 days; deleted here, a session moves to '
             f'{esc(transcripts.trash_dir(name))}, from where Restore brings it back to the archive; Empty '
             "trash removes it for good. The project's memory stays.</p>")
-    return page(f"Sessions of {name}", body, login, flash=request.query_params.get("msg", ""))
+    return page(f"Sessions of {name}", body, login, flash=flash_of(request))
 
 
 def _sessions_trash(name: str) -> str:

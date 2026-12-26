@@ -6,7 +6,7 @@ from starlette.testclient import TestClient
 from conftest import as_, person
 from hutkeeper import claudeenv, plugins, projects, web
 
-ORIGIN = {"Origin": "http://testserver"}
+ORIGIN = {"Origin": "https://testserver"}
 OWNER = {**as_("owner@example.com"), **ORIGIN}
 
 

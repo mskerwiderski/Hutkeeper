@@ -5,7 +5,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
 from .. import auth, plugins
-from .base import ago, back, denied, esc, guard, live, page, who
+from .base import ago, back, denied, esc, flash_of, guard, live, page, who
 
 
 # --- plugins ------------------------------------------------------------------
@@ -50,7 +50,7 @@ def plugins_page(request: Request) -> HTMLResponse:
                 f'<h2>Marketplaces</h2><ul class="plain">{mps}</ul>'
                 '<p class="hint">"Latest" is the version in the local copy of the marketplace - '
                 '"Check for updates" fetches it first.</p>')
-    return page("Plugins", body, login, here="/plugins", flash=request.query_params.get("msg", ""))
+    return page("Plugins", body, login, here="/plugins", flash=flash_of(request))
 
 
 async def plugins_refresh(request: Request):

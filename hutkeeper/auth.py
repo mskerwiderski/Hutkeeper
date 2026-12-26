@@ -21,6 +21,7 @@ the tokens of sessions and links as SHA-256, passkeys as public keys.
 import base64
 import hashlib
 import hmac
+import ipaddress
 import os
 import re
 import secrets
@@ -33,20 +34,20 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROLES = ("owner", "operate", "view")
-NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._@+-]{0,63}$")
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._@+-]{0,63}\Z")
 SESSION_DAYS = 30
 LINK_HOURS = 48
 FRESH_MINUTES = 10
 MIN_PASSWORD, MAX_PASSWORD = 10, 1000
-_CODE = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+CODE = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 # accounts.joined: when somebody first signed in. links.account NULL: the setup code.
-# outside_*: outside.py; a session out there is no session here, so it has a table of its own.
+# accounts.ended: when it was last signed out everywhere (_end_all). outside_*: outside.py; a session out there is no session here, so it has a table of its own.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
   name TEXT PRIMARY KEY, handle TEXT NOT NULL UNIQUE, role TEXT NOT NULL,
   outside INTEGER NOT NULL DEFAULT 0, blocked INTEGER NOT NULL DEFAULT 0,
-  password TEXT, created REAL NOT NULL, joined REAL);
+  password TEXT, created REAL NOT NULL, joined REAL, ended REAL NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS passkeys (
   id TEXT PRIMARY KEY, account TEXT NOT NULL REFERENCES accounts(name) ON DELETE CASCADE,
   name TEXT NOT NULL, host TEXT NOT NULL, public_key BLOB NOT NULL,
@@ -58,10 +59,9 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS links (
   id TEXT PRIMARY KEY, account TEXT REFERENCES accounts(name) ON DELETE CASCADE,
   expires REAL NOT NULL);
-CREATE TABLE IF NOT EXISTS outside_requests (
-  id TEXT PRIMARY KEY, account TEXT REFERENCES accounts(name) ON DELETE CASCADE,
-  name TEXT NOT NULL, code TEXT NOT NULL, ip TEXT NOT NULL, agent TEXT NOT NULL,
-  goal TEXT NOT NULL, created REAL NOT NULL, state TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS outside_codes (
+  id TEXT PRIMARY KEY, account TEXT NOT NULL REFERENCES accounts(name) ON DELETE CASCADE,
+  expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS outside_sessions (
   id TEXT PRIMARY KEY, account TEXT NOT NULL REFERENCES accounts(name) ON DELETE CASCADE,
   ip TEXT NOT NULL, agent TEXT NOT NULL, created REAL NOT NULL, seen REAL NOT NULL,
@@ -255,8 +255,7 @@ def reset_access(name: str) -> tuple[str, str]:
         if not c.execute("UPDATE accounts SET password = NULL, blocked = 0 WHERE name = ?", (name,)).rowcount:
             return f"There is no account {name}.", ""
         c.execute("DELETE FROM passkeys WHERE account = ?", (name,))
-        c.execute("DELETE FROM sessions WHERE account = ?", (name,))
-        _end_outside(c, name)
+        _end_all(c, name)
         return "", _new_link(c, name)
 
 
@@ -287,7 +286,7 @@ def needs_setup() -> bool:
 
 def random_code(groups: int, length: int) -> str:
     """To read off one screen and compare or type on another: no 0/O, 1/I."""
-    return "-".join("".join(secrets.choice(_CODE) for _ in range(length)) for _ in range(groups))
+    return "-".join("".join(secrets.choice(CODE) for _ in range(length)) for _ in range(groups))
 
 
 def setup_code() -> str:
@@ -304,7 +303,7 @@ def set_up(code: str, name: str, ip: str) -> tuple[str, str]:
     """The first account, the owner: (what went wrong, token of its link). The
     code stays good until somebody has signed in, so a setup that was broken
     off can start over."""
-    wait = throttle.take({f"setup|{ip}": 10, "setup": 50})
+    wait = throttle.take({f"setup|{network(ip)}": 10})
     if wait:
         return f"Too many attempts - try again in {wait} minutes.", ""
     if not NAME_RE.match(_norm(name)):
@@ -331,6 +330,7 @@ def _joined(c: sqlite3.Connection, name: str) -> None:
 
 _N, _R, _P = 2 ** 15, 8, 3            # 32 MB and about 0.25 s on a Raspberry Pi 5
 _scrypt_slots = threading.Semaphore(2)  # so that a burst of sign-ins cannot fill the memory
+_checks = threading.Semaphore(8)        # ... nor all threads, which every page needs
 
 
 def _scrypt(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
@@ -351,6 +351,17 @@ def _matches(password: str, stored: str) -> bool:
     _, n, r, p, salt, digest = stored.split("$")
     return hmac.compare_digest(_scrypt(password, base64.b64decode(salt), int(n), int(r), int(p)),
                                base64.b64decode(digest))
+
+
+def network(ip: str) -> str:
+    """What one browser can call its own: an IPv4 address, but a whole /64 of IPv6."""
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if a.version == 4:
+        return str(a)
+    return str(a.ipv4_mapped or ipaddress.ip_network((a.packed[:8] + bytes(8), 64)))
 
 
 class Throttle:
@@ -383,12 +394,23 @@ class Throttle:
 throttle = Throttle()
 
 
-def check_password(name: str, password: str, ip: str) -> tuple[bool, str]:
+def check_password(name: str, password: str, ip: str, session: str = "") -> tuple[bool, str]:
     """(right?, what to say). Neither the answer nor its time tells whether the
     name exists. The limit per name alone is higher: it stops guessing from
-    many addresses, but one address alone cannot lock somebody out."""
-    name = _norm(name)[:64]
-    keys = {f"pw|{name}|{ip}": 5, f"pw-ip|{ip}": 20, f"pw-name|{name}": 50}
+    many addresses, but one address alone cannot lock somebody out.
+    session: it asks for a confirmation, which attempts elsewhere never lock."""
+    if not _checks.acquire(blocking=False):
+        return False, "Too many people sign in right now - try again in a moment."
+    try:
+        return _check_password(_norm(name), password, network(ip), session)
+    finally:
+        _checks.release()
+
+
+def _check_password(name: str, password: str, ip: str, session: str) -> tuple[bool, str]:
+    keys = {f"pw|{name[:65]}|{ip}": 5, f"pw-ip|{ip}": 20, f"pw-name|{name[:65]}": 50}
+    if session:
+        keys = {f"pw-confirm|{session}": 10}
     wait = throttle.take(keys)
     if wait:
         return False, f"Too many attempts - try again in {wait} minutes, or use a passkey."
@@ -417,12 +439,14 @@ def set_password(name: str, password: str, keep: str) -> None:
     end_sessions(name, but=keep)
 
 
-def drop_password(name: str) -> tuple[bool, str]:
-    """Passkeys only from now on."""
+def drop_password(name: str, keep: str) -> tuple[bool, str]:
+    """Passkeys only from now on. Signs out as set_password does."""
     with db(write=True) as c:
         n = c.execute("UPDATE accounts SET password = NULL WHERE name = ? AND EXISTS "
                       "(SELECT 1 FROM passkeys WHERE account = accounts.name)", (_norm(name),)).rowcount
-    return (True, "Password switched off.") if n else (False, "Add a passkey first - else you could not sign in.")
+        if n:
+            _end_all(c, _norm(name), keep)
+    return (True, "Password switched off - every other browser is signed out.") if n else (False, "Add a passkey first - else you could not sign in.")
 
 
 def join_with_password(token: str, password: str) -> str | None:
@@ -491,7 +515,8 @@ def passkey_used(pid: str) -> None:
         c.execute("UPDATE passkeys SET used = ? WHERE id = ?", (time.time(), pid))
 
 
-def drop_passkey(name: str, pid: str) -> tuple[bool, str]:
+def drop_passkey(name: str, pid: str, keep: str) -> tuple[bool, str]:
+    """Signs out everywhere but in the session keep: a lost phone must not stay in."""
     name = _norm(name)
     with db(write=True) as c:
         left = c.execute("SELECT (SELECT count(*) FROM passkeys WHERE account = a.name AND id != ?) "
@@ -499,7 +524,10 @@ def drop_passkey(name: str, pid: str) -> tuple[bool, str]:
         if not left or not left["n"]:
             return False, "That is your only way in - add another passkey or a password first."
         n = c.execute("DELETE FROM passkeys WHERE id = ? AND account = ?", (pid, name)).rowcount
-    return (True, "Passkey deleted here. Your device may still offer it - delete it there too.") if n else (
+        if n:
+            _end_all(c, name, keep)
+    return (True, "Passkey deleted here, and every other browser signed out. Your device may still offer it - "
+                  "delete it there too.") if n else (
         False, "No such passkey.")
 
 
@@ -521,10 +549,14 @@ class Session:
         return time.time() - self.confirmed < FRESH_MINUTES * 60
 
 
-def start_session(name: str, ip: str, agent: str) -> str:
-    """Signs an account in: the token for its cookie."""
+def start_session(name: str, ip: str, agent: str, since: float | None = None) -> str:
+    """Signs an account in: the token for its cookie. since: when it began to
+    prove who it is - "" if the account was signed out everywhere after that."""
     token, now = secrets.token_urlsafe(32), time.time()
     with db(write=True) as c:
+        if not c.execute("SELECT 1 FROM accounts WHERE name = ? AND NOT blocked AND ended <= ?",
+                         (_norm(name), now if since is None else since)).fetchone():
+            return ""
         c.execute("DELETE FROM sessions WHERE expires < ?", (now,))
         c.execute("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                   (hash_token(token), _norm(name), ip[:64], agent[:300], now, now, now + SESSION_DAYS * 86400, now))
@@ -572,11 +604,17 @@ def end_session(sid: str, of: str) -> bool:
 def end_sessions(name: str, but: str = "") -> None:
     """All of an account's, also those from outside; but: one that stays."""
     with db(write=True) as c:
-        c.execute("DELETE FROM sessions WHERE account = ? AND id != ?", (_norm(name), but))
-        _end_outside(c, _norm(name))
+        _end_all(c, _norm(name), but)
+
+
+def _end_all(c: sqlite3.Connection, name: str, but: str = "") -> None:
+    """... inside the caller's transaction. A sign-in under way then fails, too (start_session)."""
+    c.execute("DELETE FROM sessions WHERE account = ? AND id != ?", (name, but))
+    c.execute("UPDATE accounts SET ended = ? WHERE name = ?", (time.time(), name))
+    _end_outside(c, name)
 
 
 def _end_outside(c: sqlite3.Connection, name: str) -> None:
-    """The account's browsers out there, and those that wait to get in."""
+    """The account's browsers out there, and the code it typed for the next one."""
     c.execute("DELETE FROM outside_sessions WHERE account = ?", (name,))
-    c.execute("DELETE FROM outside_requests WHERE account = ?", (name,))
+    c.execute("DELETE FROM outside_codes WHERE account = ?", (name,))

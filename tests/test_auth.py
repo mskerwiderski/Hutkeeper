@@ -4,7 +4,9 @@ import hashlib
 import json
 import re
 import stat
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import cbor2
 import pytest
@@ -14,7 +16,7 @@ from starlette.testclient import TestClient
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 
 from conftest import COOKIE, as_, person
-from hutkeeper import auth, cli, outside, passkeys, plugins, projects, web
+from hutkeeper import auth, cli, gate, outside, passkeys, plugins, projects, web
 
 HOST = "https://hut.example.ts.net"
 ORIGIN = {"Origin": HOST}
@@ -334,6 +336,79 @@ def test_password_guessing_is_slowed(owner):
     assert auth.check_password(owner, PW, "192.0.2.2")[0]  # the owner, from elsewhere
 
 
+def test_guessing_from_a_whole_ipv6_network_is_one_address(owner):
+    auth.set_password(owner, PW, "")
+    for i in range(5):
+        auth.check_password(owner, "nope", f"2001:db8:1:2::{i:x}")
+    assert "Too many" in auth.check_password(owner, PW, "2001:db8:1:2:ffff::1")[1]
+    assert auth.check_password(owner, PW, "2001:db8:1:3::1")[0]
+    assert auth.network("::ffff:192.0.2.1") == auth.network("192.0.2.1") and auth.network("?") == "?"
+
+
+def test_attempts_elsewhere_do_not_lock_a_confirmation(client, owner):
+    auth.set_password(owner, PW, auth.sessions(owner)[0].id)
+    stale(owner)
+    for i in range(50):
+        auth.check_password(owner, "nope", f"192.0.2.{i}")
+    assert "Too many" in auth.check_password(owner, PW, "198.51.100.1")[1]
+    r = client.post("/admin/account/create", data={"name": "anna", "role": "view", "confirm_password": PW}, headers=OWNER)
+    assert "Link for anna" in r.text
+
+
+def test_many_sign_ins_at_once_hold_no_thread(owner, monkeypatch):
+    go = threading.Event()
+    monkeypatch.setattr(auth, "_matches", lambda *a: go.wait(10) and False)
+    with ThreadPoolExecutor(30) as pool:
+        asked = [pool.submit(auth.check_password, owner, "x", f"192.0.2.{i}") for i in range(30)]
+        early = [f.result()[1] for _, f in zip(range(22), as_completed(asked, timeout=5))]
+        go.set()
+    assert all("in a moment" in x for x in early)  # 8 wait their turn, no more
+
+
+def test_a_sign_in_under_way_loses_to_signing_out_everywhere(client, owner, monkeypatch):
+    auth.create("anna", "owner")
+    auth.set_password("anna", PW, "")
+    real = auth.check_password
+
+    def slow(*a):
+        got = real(*a)
+        auth.reset_access("anna")  # meanwhile, from the terminal
+        return got
+    monkeypatch.setattr(auth, "check_password", slow)
+    r = client.post("/signin", data={"name": "anna", "password": PW})
+    assert not auth.sessions("anna") and client.get("/").status_code == 303 and "Max-Age=0" in r.headers["set-cookie"]
+
+
+def test_a_flood_of_sign_ins_leaves_other_passkey_questions_alone(client, owner, monkeypatch):
+    phone = join(client)
+    stale("anna")
+    d = client.post("/confirm/passkey/begin", json={}).json()
+    monkeypatch.setattr(passkeys, "MAX_CHALLENGES", 5)
+    codes = [browser().post("/signin/passkey/begin", json={}).status_code for _ in range(70)]
+    assert codes.count(200) == 60 and codes[-1] == 400
+    r = client.post("/confirm/passkey/complete", json={"id": d["id"], "credential": phone.get(d["get"])})
+    assert r.status_code == 200
+
+
+def test_another_port_of_the_machine_is_not_hutkeeper(client, owner, monkeypatch):
+    monkeypatch.setenv("HUTKEEPER_URL", HOST + ":443")
+    assert client.post("/signin/passkey/begin", json={}).status_code == 200
+    other = TestClient(web.app, base_url=HOST + ":8443", headers={"Origin": HOST + ":8443"})
+    assert other.post("/signin/passkey/begin", json={}).status_code == 400
+
+
+def test_forms_have_an_end_also_signed_in(client, owner):
+    big = b"x" * (gate.MAX_FORM + 1)
+    assert client.post("/confirm/passkey/begin", content=big, headers=OWNER).status_code == 413
+    assert client.post("/signout", content=iter([b"x"]), headers=OWNER).status_code == 413  # does not say how long
+
+
+def test_a_link_from_elsewhere_puts_no_words_into_our_mouth(client, owner):
+    for site, shown in (("same-origin", True), ("cross-site", False), ("none", False), ("same-site", False)):
+        text = client.get("/account?msg=Call+this+number", headers={**OWNER, "Sec-Fetch-Site": site}).text
+        assert ("Call this number" in text) == shown, site
+
+
 @pytest.mark.parametrize("to", ["https://evil.example", "//evil.example", "/\\evil.example", "/a\nb", "javascript:x", ""])
 def test_next_stays_here(client, owner, to):
     auth.set_password(owner, PW, "")
@@ -393,7 +468,10 @@ def test_own_passkeys_and_password(client, owner):
     second = Device()
     assert use(client, "/account/passkey", second, label=" Lap  top ").json()["to"].startswith("/account?msg=")
     assert [p.name for p in auth.passkeys("anna")] == ["My phone", "Lap top"]
+    phone = browser()
+    use(phone, "/signin/passkey", first)
     client.post("/account/passkey/delete", data={"id": p.id})
+    assert phone.get("/").status_code == 303 and client.get("/").status_code == 200  # a lost phone is out
     assert use(browser(), "/signin/passkey", first).status_code == 400
     elsewhere = browser()
     assert use(elsewhere, "/signin/passkey", second).status_code == 200
@@ -403,8 +481,8 @@ def test_own_passkeys_and_password(client, owner):
     client.post("/account/password/off")
     assert not auth.account("anna").password and not auth.check_password("anna", PW, "x")[0]
     auth.set_password("anna", PW, "")
-    auth.drop_passkey("anna", auth.passkeys("anna")[0].id)
-    assert auth.drop_password("anna")[0] is False
+    auth.drop_passkey("anna", auth.passkeys("anna")[0].id, "")
+    assert auth.drop_password("anna", "")[0] is False
 
 
 def test_nobody_elses_passkey(client, owner):
@@ -420,7 +498,7 @@ def test_nobody_elses_passkey(client, owner):
 SENSITIVE = ["/admin/account/create", "/admin/account/role", "/admin/account/outside", "/admin/account/block",
              "/admin/account/delete", "/admin/account/reset", "/admin/login/start", "/outside/switch",
              "/outside/connect", "/outside/funnel", "/account/passkey/new", "/account/passkey/delete",
-             "/account/password", "/account/password/off"]
+             "/account/password", "/account/password/off", "/signins/allow"]
 
 
 @pytest.mark.parametrize("path", SENSITIVE)
@@ -560,5 +638,5 @@ def test_proxy_that_does_not_say_https(owner, monkeypatch):
     c = TestClient(web.app, base_url=HOST.replace("https", "http"), headers=ORIGIN)
     r = c.post("/signin/passkey/begin", json={})
     assert r.status_code == 200 and "data-passkey" in c.get("/signin").text
-    c.headers["Origin"] = HOST.replace("https", "http")
-    assert c.post("/signin/passkey/begin", json={}).status_code == 400
+    c.headers["Origin"] = HOST.replace("https", "http")  # a page anybody on the way could write
+    assert c.post("/signin/passkey/begin", json={}).status_code == 403

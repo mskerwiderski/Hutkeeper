@@ -1,5 +1,7 @@
 """Getting in: sign in and out, set Hutkeeper up, use a one-time link, confirm it is you."""
 
+import time
+
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -18,12 +20,13 @@ def _error(text: str) -> str:
     return f'<p class="error" role="alert">{esc(text)}</p>' if text else ""
 
 
-def sign_in(request: Request, name: str, response: Response) -> Response:
-    """Starts a session; one this browser had before ends."""
+def sign_in(request: Request, name: str, response: Response, since: float) -> Response:
+    """Starts a session; one this browser had before ends. since: when the
+    request came - what signs the account out everywhere meanwhile wins."""
     old, _ = auth.session_of(request.cookies.get(cookie_name(request), ""))
     if old:
         auth.end_session(old.id, old.account)
-    token = auth.start_session(name, client_ip(request), request.headers.get("user-agent", ""))
+    token = auth.start_session(name, client_ip(request), request.headers.get("user-agent", ""), since)
     response.headers["Set-Cookie"] = session_cookie(request, token)
     return response
 
@@ -70,23 +73,26 @@ def signin_page(request: Request) -> Response:
 
 
 async def signin_password(request: Request) -> Response:
-    form = await request.form()
+    form, since = await request.form(), time.time()
     name, to = str(form.get("name", "")), safe_next(str(form.get("next", "/")))
     ok, msg = await run_in_threadpool(auth.check_password, name, str(form.get("password", "")), client_ip(request))
     if not ok:
         return _signin_page(request, to, name, msg)
-    return sign_in(request, name, RedirectResponse(to, status_code=303))
+    return sign_in(request, name, RedirectResponse(to, status_code=303), since)
 
 
 async def signin_passkey(request: Request) -> Response:
-    data = await _data(request)
+    data, since = await _data(request), time.time()
     try:
         if request.path_params["step"] == "begin":
+            wait = auth.throttle.take({f"passkey|{auth.network(client_ip(request))}": 60})
+            if wait:
+                raise passkeys.Refused(f"Too many attempts - try again in {wait} minutes.")
             return JSONResponse(passkeys.begin_check(request, "signin"))
         name = passkeys.finish_check(request, data, "signin")
     except passkeys.Refused as e:
         return refused_passkey(e)
-    return sign_in(request, name, JSONResponse({"to": safe_next(str(data.get("next") or "/"))}))
+    return sign_in(request, name, JSONResponse({"to": safe_next(str(data.get("next") or "/"))}), since)
 
 
 async def signout(request: Request) -> Response:
@@ -172,12 +178,13 @@ async def welcome_password(request: Request) -> Response:
     bad = auth.password_problem(password, str(form.get("again", "")))
     if bad:
         return _welcome(request, a, token, bad)
+    since = time.time()
     name = await run_in_threadpool(auth.join_with_password, token, password)
-    return sign_in(request, name, RedirectResponse("/", status_code=303)) if name else _gone()
+    return sign_in(request, name, RedirectResponse("/", status_code=303), since) if name else _gone()
 
 
 async def welcome_passkey(request: Request) -> Response:
-    token, data = request.path_params["token"], await _data(request)
+    token, data, since = request.path_params["token"], await _data(request), time.time()
     a = auth.link_account(token)
     try:
         if a is None:
@@ -191,7 +198,7 @@ async def welcome_passkey(request: Request) -> Response:
             raise passkeys.Refused("This link has ended.")
     except passkeys.Refused as e:
         return refused_passkey(e)
-    return sign_in(request, name, JSONResponse({"to": "/"}))
+    return sign_in(request, name, JSONResponse({"to": "/"}), since)
 
 
 # --- confirm it is you (pages/base.confirmed asks) -----------------------------------------

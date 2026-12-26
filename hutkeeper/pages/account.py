@@ -7,7 +7,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 
 from .. import auth, passkeys
-from .base import PASSKEY_ICON, ago, back, confirm_attr, confirmed, esc, page
+from .base import PASSKEY_ICON, ago, back, confirm_attr, confirmed, esc, flash_of, page
 from .signin import MAY, NEW_PASSWORD, _data, device, refused_passkey
 
 
@@ -79,10 +79,10 @@ def account_page(request: Request) -> HTMLResponse:
             f'<button class="btn-ghost">Sign out</button></form></div></div><p>{MAY[a.role]}</p>'
             + _passkeys(request, a) + _sessions(request, a)
             + ('<section class="admin-section"><div class="tablehead"><h2>Files from outside</h2><div class="actions">'
-               '<a class="btn-ghost" href="/signins">Sign-ins</a></div></div><p class="section-note">You may let a '
-               'browser elsewhere into the shared files.</p></section>' if a.outside else "")
+               '<a class="btn-ghost" href="/signins">Let a browser in…</a></div></div><p class="section-note">For a '
+               'computer that cannot reach Hutkeeper: it shows a code, you type it here, and it may use the shared files.</p></section>' if a.outside else "")
             + f'<section class="admin-section">{_password(a)}</section>')
-    return page("Account", body, a.name, here="/account", flash=request.query_params.get("msg", ""))
+    return page("Account", body, a.name, here="/account", flash=flash_of(request))
 
 
 async def passkey_new(request: Request) -> Response:
@@ -119,7 +119,8 @@ async def passkey_delete(request: Request) -> Response:
     bad = await confirmed(request)
     if bad:
         return bad
-    _, msg = auth.drop_passkey(request.scope["hutkeeper.login"], str((await request.form()).get("id", "")))
+    _, msg = auth.drop_passkey(request.scope["hutkeeper.login"], str((await request.form()).get("id", "")),
+                               request.scope["hutkeeper.session"].id)
     return back("/account", msg)
 
 
@@ -140,7 +141,7 @@ async def password_off(request: Request) -> Response:
     bad = await confirmed(request)
     if bad:
         return bad
-    return back("/account", auth.drop_password(request.scope["hutkeeper.login"])[1])
+    return back("/account", auth.drop_password(request.scope["hutkeeper.login"], request.scope["hutkeeper.session"].id)[1])
 
 
 async def session_end(request: Request) -> Response:

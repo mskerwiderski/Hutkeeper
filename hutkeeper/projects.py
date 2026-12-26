@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -19,7 +20,7 @@ from pathlib import Path
 
 from . import config
 
-NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 SIZE_TTL = 300  # du over a .venv takes a moment; sizes change slowly
 
 
@@ -29,7 +30,7 @@ def root() -> Path:
 
 def run(cmd: list[str], cwd: Path | None = None, timeout: float = 10) -> str:
     try:
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return r.stdout if r.returncode == 0 else ""
@@ -38,7 +39,7 @@ def run(cmd: list[str], cwd: Path | None = None, timeout: float = 10) -> str:
 def act(cmd: list[str], cwd: Path | None = None, timeout: float = 120) -> tuple[bool, str]:
     """For actions: success and what the command said (stderr included)."""
     try:
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
         return False, str(e)
     return r.returncode == 0, (r.stdout + r.stderr).strip()
@@ -61,6 +62,7 @@ def project_names() -> list[str]:
 @dataclass
 class Git:
     repo: bool = False
+    asked: bool = True      # False: a folder not trusted yet, git was not run there
     branch: str = ""
     upstream: str = ""
     ahead: int = 0
@@ -89,9 +91,12 @@ def parse_porcelain(text: str) -> Git:
     return g
 
 
-def git_state(path: Path) -> Git:
+def git_state(path: Path, trusted: set[str] | None = None) -> Git:
+    """Only of a trusted folder: git runs commands that its .git/config names."""
     if not (path / ".git").exists():
         return Git()
+    if str(path) not in (trusted_dirs() if trusted is None else trusted):
+        return Git(repo=True, asked=False)
     g = parse_porcelain(run(["git", "status", "--porcelain=v2", "--branch"], cwd=path))
     g.remote = run(["git", "remote", "get-url", "origin"], cwd=path).strip()
     last = run(["git", "log", "-1", "--format=%h%x09%cI%x09%s"], cwd=path).strip()
@@ -168,7 +173,7 @@ def parse_pane(text: str) -> tuple[str, int, int, list[str]]:
 # a resumed one (hutkeeper-resume@.service) runs in rs-<project>.
 
 BRIDGE_WITHIN = 120  # seconds a session gets to connect to the app after its start
-SESSION_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+SESSION_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 
 
 @dataclass
@@ -345,7 +350,7 @@ def disconnected_servers() -> list[tuple[str, str]]:
     """(project, state) for every Remote Control that runs but has lost the app."""
     out = []
     for name in project_names():
-        if run(["systemctl", "--user", "is-active", f"hutkeeper-rc@{name}"]).strip() == "active":
+        if run(["systemctl", "--user", "is-active", f"hutkeeper-rc@{name}.service"]).strip() == "active":
             state = parse_pane(run(["tmux", "-L", f"rc-{name}", "capture-pane", "-p", "-t", f"rc-{name}"]))[0]
             if state in DOWN:
                 out.append((name, state))
@@ -479,7 +484,7 @@ def reconnect() -> tuple[bool, str]:
 
 
 def remote_state(name: str, trusted: set[str] | None = None) -> Remote:
-    unit = f"hutkeeper-rc@{name}"
+    unit = f"hutkeeper-rc@{name}.service"
     r = Remote(
         enabled=run(["systemctl", "--user", "is-enabled", unit]).strip() == "enabled",
         active=run(["systemctl", "--user", "is-active", unit]).strip() == "active",
@@ -532,7 +537,7 @@ def remote_action(name: str, action: str) -> tuple[bool, str]:
     if action == "off":
         with _ledger_lock:
             _archive_all(name)
-    ok, out = act(["systemctl", "--user", *RC_ACTIONS[action], f"hutkeeper-rc@{name}"])
+    ok, out = act(["systemctl", "--user", *RC_ACTIONS[action], f"hutkeeper-rc@{name}.service"])
     if action == "off":
         stop_resumed(name)
     return ok, out
@@ -563,7 +568,7 @@ def drop_orphans() -> list[str]:
     due, _orphans = gone & _orphans, gone
     log = []
     for name in sorted(due):
-        unit, sock = f"hutkeeper-rc@{name}", f"rc-{name}"
+        unit, sock = f"hutkeeper-rc@{name}.service", f"rc-{name}"
         ok, out = act(["systemctl", "--user", "disable", unit])
         # Without the folder the unit's own ExecStop cannot run and systemd would end
         # Claude hard - so Ctrl-C from here first, then it signs off
@@ -585,7 +590,7 @@ def _restart(name: str) -> tuple[bool, str]:
     """Called with _ledger_lock held: a round of sync_sessions() in between would find
     the server's sessions ended and archived (by this machine) and resume them a second time."""
     back = [s for s in sessions(name) if not s.resumed]
-    ok, out = act(["systemctl", "--user", "restart", f"hutkeeper-rc@{name}"])
+    ok, out = act(["systemctl", "--user", "restart", f"hutkeeper-rc@{name}.service"])
     if not ok:
         return ok, out
     failed = [s.name or s.id for s in back if not resume(name, s.id, s.app)[0]]
@@ -853,7 +858,7 @@ def sync_sessions() -> list[str]:
                 e["state"] = "archived"
                 log.append(f"{n}: session {i[:8]} archived in the app - in the archive")
             elif st and now - e.get("tried", 0) >= RETRY_AFTER and not logged_out() \
-                    and run(["systemctl", "--user", "is-enabled", f"hutkeeper-rc@{n}"]).strip() == "enabled":
+                    and run(["systemctl", "--user", "is-enabled", f"hutkeeper-rc@{n}.service"]).strip() == "enabled":
                 if e.get("tries", 0) >= TRIES:
                     e["state"] = "archived"
                     log.append(f"{n}: session {i[:8]} did not come back after {TRIES} tries - in the archive")
@@ -923,13 +928,19 @@ class Mode:
     source: str  # "machine" (~/.claude/settings.json), "project" (settings.local.json), "repo"
 
 
+MAX_JSON = 32 << 20  # ~/.claude.json grows to some MB
+
+
 def _json(path: Path) -> dict | None:
-    """The file's object, {} if there is none, None if it cannot be read."""
+    """The file's object, {} if there is none, None if it cannot be read. A
+    repo may bring it: no device, nothing huge, nothing nested without end."""
     try:
+        if not path.exists():
+            return {}
+        if not path.is_file() or path.stat().st_size > MAX_JSON:
+            return None
         data = json.loads(path.read_text())
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -958,7 +969,10 @@ def set_mode(name: str, mode: str) -> tuple[bool, str]:
         return False, "No such project."
     if mode not in MODES:
         return False, "Unknown mode."
-    f = root() / name / ".claude/settings.local.json"
+    d = root() / name / ".claude"
+    f = d / "settings.local.json"
+    if d.is_symlink() or f.is_symlink():  # a repo could lead it to the user's own files
+        return False, f"{name}: .claude/settings.local.json is a link - left alone."
     data = _json(f)
     perms = {} if data is None else data.get("permissions", {})
     if data is None or not isinstance(perms, dict):
@@ -973,10 +987,13 @@ def set_mode(name: str, mode: str) -> tuple[bool, str]:
         data.pop("permissions", None)
     try:
         if data:
-            f.parent.mkdir(exist_ok=True)
-            tmp = f.with_name(f.name + ".hutkeeper")
-            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-            tmp.replace(f)  # a session may read it any moment: never half written
+            d.mkdir(exist_ok=True)
+            # a session may read it any moment: never half written, and under
+            # a name the repo cannot know, or it could be a link as well
+            fd, tmp = tempfile.mkstemp(prefix=".settings-", dir=d)
+            with os.fdopen(fd, "w") as out:
+                out.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+            os.replace(tmp, f)
         elif f.exists():
             f.unlink()  # it held nothing but the mode
     except OSError as e:
@@ -1042,7 +1059,7 @@ def project(name: str, trusted: set[str] | None = None) -> Project:
     path = root() / name
     venv = path / ".venv"
     count, last = history(path)
-    return Project(name=name, git=git_state(path), remote=remote_state(name, trusted),
+    return Project(name=name, git=git_state(path, trusted), remote=remote_state(name, trusted),
                    size=size(path), venv_size=size(venv) if venv.is_dir() else 0,
                    history=count, last_session=last, mode=project_mode(name))
 

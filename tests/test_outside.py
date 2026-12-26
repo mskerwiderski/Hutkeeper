@@ -1,4 +1,6 @@
+import re
 import time
+from pathlib import Path
 
 import pytest
 from starlette.routing import Mount
@@ -44,23 +46,27 @@ def tailnet(env):
     return TestClient(web.app, base_url=TAILNET)
 
 
-def ask(out, login=ME, **more):
-    return out.post("/-/signin", data={"login": login, **more}, headers={"Origin": OUT}, follow_redirects=False)
+def code_on(out, **params) -> str:
+    """What the page out there shows."""
+    return re.search(r'signin-code mono">([A-Z0-9]{4}-[A-Z0-9]{4})<', out.get("/-/signin", params=params).text)[1]
 
 
-def sign_in(out, tailnet, login=ME, headers=OWNER) -> str:
-    """The whole way in: name the login out there, allow it as that login in
-    the tailnet, pick up the session."""
-    r = ask(out, login)
-    assert r.status_code == 303 and outside_web.ASKED in r.cookies
-    [w] = outside.waiting(login)
-    assert w.code in out.get("/-/signin").text and login in out.get("/-/signin").text
-    assert out.get("/-/signin/wait").json() == {"state": "waiting", "to": ""}
-    r = tailnet.post("/signins/allow", data={"id": w.id}, headers=headers, follow_redirects=False)
-    assert r.status_code == 303
-    r = out.get("/-/signin/wait")
-    assert r.json() == {"state": "allowed", "to": "/files"} and outside_web.COOKIE in r.cookies
-    return w.code
+def sign_in(out, tailnet, headers=OWNER, **params) -> str:
+    """The whole way in: read the code out there, type it inside, pick up the session."""
+    code = code_on(out, **params)
+    assert out.get("/-/signin/wait").json() == {"to": ""} and outside_web.COOKIE not in out.cookies
+    r = tailnet.post("/signins/allow", data={"code": code.lower().replace("-", " ")}, headers=headers, follow_redirects=False)
+    assert r.status_code == 303 and "within%20seconds" in r.headers["location"]
+    r = out.get("/-/signin/wait", params=params)
+    assert r.json()["to"].startswith("/files") and outside_web.COOKIE in out.cookies
+    return code
+
+
+def enter(login=ME, agent="Edge") -> str:
+    """... without the pages: the session token."""
+    token = outside.new_token()
+    assert outside.allow(outside.code_of(token), login)
+    return outside.enter(token, "203.0.113.5", agent)
 
 
 # --- who may --------------------------------------------------------------------------
@@ -76,86 +82,72 @@ def test_the_right_besides_the_role(env):
 
 # --- the state ------------------------------------------------------------------------
 
-def test_ask_allow_session_only_hashes_kept(env):
-    token, code = outside.ask("Op@example.com", "203.0.113.5", "Edge")
-    assert len(code) == 7 and code[3] == "-" and outside.request_of(token) == (code, "op@example.com")
-    [w] = outside.waiting("op@example.com")
-    assert (w.ip, w.agent, w.login) == ("203.0.113.5", "Edge", "op@example.com")
-    assert outside.waiting(ME) == []
-    assert outside.poll(token) == ("waiting", "", "")
-    assert not outside.answer(w.id, True, ME)  # not the owner's to answer
-    assert outside.answer(w.id, True, "op@example.com")
-    state, session, to = outside.poll(token)
-    assert (state, to) == ("allowed", "/files") and outside.login_of(session) == "op@example.com"
-    assert outside.poll(token)[0] == "gone"  # once
+def test_a_typed_code_lets_one_browser_in_once(env):
+    token, other = outside.new_token(), outside.new_token()
+    code = outside.code_of(token)
+    assert re.fullmatch(r"[A-Z2-9]{4}-[A-Z2-9]{4}", code) and code != outside.code_of(other)
+    assert outside.enter(token, "", "") == ""
+    assert outside.allow(code, " Op@example.com ")
+    assert outside.enter(other, "", "") == ""
+    session = outside.enter(token, "203.0.113.5", "Edge")
+    assert outside.login_of(session) == "op@example.com" and outside.enter(token, "", "") == ""
     with auth.db() as c:
         text = "\n".join(c.iterdump())
-    assert "op@example.com" in text and token not in text and session not in text
+    assert "op@example.com" in text and not any(x in text for x in (token, session, code, code.replace("-", "")))
     [s] = outside.sessions("op@example.com")
-    assert outside.sessions(ME) == []
+    assert (s.ip, s.agent) == ("203.0.113.5", "Edge") and outside.sessions(ME) == []
     assert not outside.end(s.id, of=ME) and outside.end(s.id, of="op@example.com")
     assert outside.login_of(session) is None
 
 
-def test_deny_limits_and_expiry(env, monkeypatch):
-    token, _ = outside.ask(ME, "", "")
-    outside.answer(outside.waiting(ME)[0].id, False, ME)
-    assert outside.poll(token)[0] == "denied" and outside.poll(token)[0] == "gone"
-    for _ in range(outside.MAX_PER_LOGIN):
-        assert outside.ask(ME, "", "")
-    assert outside.ask(ME, "", "") is None  # this login has enough waiting
-    monkeypatch.setattr(outside, "MAX_WAITING", 5)
-    assert outside.ask("op@example.com", "", "") and outside.ask("op@example.com", "", "")
-    assert outside.ask("v@example.com", "", "") is None  # five wait in all
-    now = time.time()
-    monkeypatch.setattr(outside.time, "time", lambda: now + outside.REQUEST_MINUTES * 60 + 1)
-    assert outside.waiting(ME) == [] and outside.ask(ME, "", "")
-    t2, _ = outside.ask(ME, "", "")
-    outside.answer(next(w.id for w in outside.waiting(ME) if outside.request_of(t2)[0] == w.code), True, ME)
-    session = outside.poll(t2)[1]
+def test_codes_and_sessions_end(env, monkeypatch):
+    now, token, session = time.time(), outside.new_token(), enter()
+    code = outside.code_of(token)
+    assert outside.allow(code, ME)
+    monkeypatch.setattr(outside.time, "time", lambda: now + outside.CODE_MINUTES * 60 + 2)
+    assert outside.code_of(token) == "" and outside.enter(token, "", "") == ""
+    with auth.db() as c:  # typed, but its time is over
+        assert not c.execute("SELECT 1 FROM outside_codes WHERE expires > ?", (outside.time.time(),)).fetchone()
+    assert outside.login_of(session) == ME
     monkeypatch.setattr(outside.time, "time", lambda: now + 13 * 3600)
     assert outside.login_of(session) is None and outside.sessions() == []
 
 
-def test_one_address_asks_only_so_often(env):
-    for i in range(outside.MAX_PER_ADDRESS):
-        assert outside.ask(f"x{i}", "203.0.113.5", "")
-    assert outside.ask(ME, "203.0.113.5", "") is None and outside.ask(ME, "203.0.113.6", "")
+@pytest.mark.parametrize("token", ["", "x", ".", "1.x", "99999999999." + "a" * 43, "\u0661." + "a" * 43])
+def test_made_up_tokens_have_no_code(env, token):
+    assert outside.code_of(token) == "" and outside.enter(token, "", "") == ""
 
 
-def test_allowed_but_the_right_went_before_the_browser_came_back(env):
-    token, _ = outside.ask("op@example.com", "", "")
-    outside.answer(outside.waiting("op@example.com")[0].id, True, "op@example.com")
-    with auth.db(write=True) as c:
-        c.execute("UPDATE accounts SET outside = 0 WHERE name = 'op@example.com'")
-    assert outside.poll(token)[0] == "denied" and outside.sessions() == []
+def test_who_may_type_a_code(env):
+    code = outside.code_of(outside.new_token())
+    assert not outside.allow(code, "no@example.com") and not outside.allow(code, "x@example.com")
+    assert not outside.allow("ABC", ME) and not outside.allow("", ME) and not outside.allow("ABCD-EFG1", ME)
+    auth.set_blocked("op@example.com", True)
+    assert not outside.allow(code, "op@example.com")
 
 
 @pytest.mark.parametrize("end", [
     lambda n: auth.set_outside(n, False), lambda n: auth.set_blocked(n, True), auth.delete, auth.reset_access,
     auth.end_sessions])
 def test_whatever_ends_an_accounts_sessions_ends_those_out_there(env, end):
-    n = "op@example.com"
-    token, _ = outside.ask(n, "", "")
-    outside.answer(outside.waiting(n)[0].id, True, n)
-    session = outside.poll(token)[1]
-    waits, _ = outside.ask(n, "", "")
-    assert outside.login_of(session) == n
+    n, token = "op@example.com", outside.new_token()
+    session = enter(n)
+    assert outside.allow(outside.code_of(token), n) and outside.login_of(session) == n
     end(n)
-    assert outside.login_of(session) is None and outside.request_of(waits) == ("", "")
-    if end not in (auth.delete, auth.reset_access):  # nor does it come back with the right
+    assert outside.login_of(session) is None and outside.enter(token, "", "") == ""
+    if end is not auth.delete:  # nor does it come back with the right
         auth.set_outside(n, True)
         auth.set_blocked(n, False)
-        assert outside.login_of(session) is None and outside.sessions() == []
+        assert outside.login_of(session) is None and outside.enter(token, "", "") == "" and outside.sessions() == []
 
 
 def test_a_database_of_the_version_before_gets_the_tables(accounts):
-    person(ME, "owner")
+    person(ME, "owner", outside=True)
     with auth.db(write=True) as c:
-        c.execute("DROP TABLE outside_requests")
+        c.execute("DROP TABLE outside_codes")
         c.execute("DROP TABLE outside_sessions")
         c.execute("PRAGMA user_version = 1")
-    assert outside.sessions() == [] and outside.waiting(ME) == [] and auth.account(ME)
+    assert outside.sessions() == [] and enter() and auth.account(ME)
 
 
 def test_no_tailscale_no_switch(env, monkeypatch, tmp_path):
@@ -175,9 +167,17 @@ def test_node_without_tailscaled_asks_nothing(env):
 def test_connect_keeps_the_key_out_of_messages(env, monkeypatch):
     _, calls = env
     key = "tskey-auth-k123456789-ABCDEFGHIJ"
-    monkeypatch.setattr(projects, "act", lambda cmd, **kw: (calls.append(cmd), (False, f"bad key {key}"))[1])
+    seen = []
+
+    def act(cmd, **kw):
+        calls.append(cmd)
+        f = next(x for x in cmd if x.startswith("--auth-key=")).removeprefix("--auth-key=file:")
+        seen.append((Path(f).read_text(), Path(f).stat().st_mode & 0o777, f))
+        return False, f"bad key {key}"
+    monkeypatch.setattr(projects, "act", act)
     ok, msg = outside.connect(key)
-    assert not ok and key not in msg
+    assert not ok and key not in msg and not any(key in x for x in calls[-1])  # nor on the command line
+    assert seen[0][:2] == (key, 0o600) and not Path(seen[0][2]).exists()
     assert calls[-1][1].startswith("--socket=") and "--hostname=hutkeeper-files" in calls[-1]
     assert "--accept-dns=false" in calls[-1]
 
@@ -194,7 +194,7 @@ def test_nothing_without_a_session_and_no_header_counts(out):
     r = out.post("/files/-/upload", params={"dir": "A", "path": "x.txt"}, content=b"x", headers=owner)
     assert r.status_code == 401
     r = out.get("/-/signin")
-    assert 'name="login"' in r.text
+    assert "signin-code" in r.text and r.headers["cache-control"] == "no-store"
     assert r.headers["x-frame-options"] == "DENY" and "frame-ancestors 'none'" in r.headers["content-security-policy"]
 
 
@@ -215,6 +215,7 @@ def test_every_route_is_closed_but_the_sign_in(out):
                 assert a.status_code == 401, path
     assert n > 10
     assert out.post("/-/signin", content=b"x" * 70_000, headers={"Origin": OUT}).status_code == 413
+    assert out.get("/-/signin").status_code == 200 and out.get("/-/signin/nothing").status_code == 404
 
 
 def test_a_session_of_one_side_counts_nothing_on_the_other(out, tailnet):
@@ -232,34 +233,34 @@ def test_a_session_of_one_side_counts_nothing_on_the_other(out, tailnet):
 
 def test_a_link_to_a_file_opens_after_signing_in(out, tailnet):
     r = out.get("/files/A/report.pdf?view", follow_redirects=False)
-    assert 'name="next" value="/files/A/report.pdf?view"' in out.get(r.headers["location"]).text
+    assert 'data-wait="/-/signin/wait?next=/files/A/report.pdf%3Fview"' in out.get(r.headers["location"]).text
     for to, lands in (("/files/A/report.pdf?view", "/files/A/report.pdf?view"), ("https://evil.example", "/files"),
                       ("//evil.example/files", "/files"), ("/-/signout", "/files")):
-        ask(out, next=to)
-        outside.answer(outside.waiting(ME)[0].id, True, ME)
-        r = out.get("/-/signin/wait?go=1", follow_redirects=False)  # as without JavaScript
+        assert outside.allow(code_on(out, next=to), ME)
+        r = out.get("/-/signin/wait", params={"next": to, "go": "1"}, follow_redirects=False)  # as without JavaScript
         assert r.status_code == 303 and r.headers["location"] == lands
         cookie = next(c for c in r.headers.get_list("set-cookie") if c.startswith(outside_web.COOKIE)).lower()
         assert all(x in cookie for x in ("path=/", "secure", "httponly", "samesite=lax")) and "max-age" not in cookie
         out.cookies.clear()
 
 
-def test_nobody_learns_out_there_who_has_an_account(out, tailnet):
-    pages = []
-    for login in (ME, "no@example.com", "stranger@example.com"):
-        r = ask(out, login)
-        assert r.status_code == 303 and r.headers["location"] == "/-/signin", login
-        text = out.get("/-/signin").text
-        code = outside.request_of(out.cookies[outside_web.ASKED])[0]
-        assert code in text and out.get("/-/signin/wait").json() == {"state": "waiting", "to": ""}
-        pages.append(text.replace(code, "").replace(login, ""))
-        out.cookies.clear()
-    assert len(set(pages)) == 1
-    assert outside.waiting(ME) and not outside.waiting("no@example.com") and not outside.waiting("stranger@example.com")
-    auth.set_outside("no@example.com", True)  # a request from before the right stays unanswerable
-    auth.create("stranger@example.com", "view")
-    assert not outside.waiting("no@example.com") and not outside.waiting("stranger@example.com")
-    assert out.post("/-/signin", data={"login": ME}, headers={"Origin": "https://evil.example"}).status_code == 403
+def test_the_page_keeps_its_code_and_makes_a_new_one(out, monkeypatch):
+    code = code_on(out)
+    assert code_on(out) == code
+    r = out.get("/-/signin/wait?go=1", follow_redirects=False)
+    assert r.headers["location"].startswith("/-/signin") and code_on(out) == code
+    now = time.time()
+    monkeypatch.setattr(outside.time, "time", lambda: now + outside.CODE_MINUTES * 60 + 2)
+    assert out.get("/-/signin/wait").json()["to"].startswith("/-/signin") and code_on(out) != code
+
+
+def test_nothing_out_there_leaves_a_trace_inside(out, tailnet):
+    with auth.db() as c:
+        before = list(c.iterdump())
+    for _ in range(30):
+        code_on(TestClient(outside_web.app, base_url=OUT))
+    with auth.db() as c:
+        assert list(c.iterdump()) == before
 
 
 def test_only_files_out_there(out, tailnet):
@@ -294,7 +295,7 @@ def test_signed_in_browser_uses_files(out, tailnet, env):
 
 def test_a_view_login_out_there_only_looks(out, tailnet, env):
     tmp, _ = env
-    sign_in(out, tailnet, "v@example.com", VIEW)
+    sign_in(out, tailnet, VIEW)
     assert out.get("/files/A/report.pdf").status_code == 200
     assert 'data-rename="' not in out.get("/files/A").text
     r = out.post("/files/-/delete", data={"f": "A/report.pdf"}, headers={"Origin": OUT})
@@ -302,41 +303,28 @@ def test_a_view_login_out_there_only_looks(out, tailnet, env):
 
 
 def test_taking_the_right_away_ends_the_session(out, tailnet):
-    sign_in(out, tailnet, "op@example.com", OP)
+    sign_in(out, tailnet, OP)
     assert out.get("/files/A", follow_redirects=False).status_code == 200
     r = tailnet.post("/admin/account/outside", data={"name": "op@example.com"}, headers=OWNER, follow_redirects=False)
     assert r.status_code == 303 and not auth.may_outside("op@example.com")
     assert out.get("/files/A", follow_redirects=False).status_code == 303 and outside.sessions() == []
 
 
-def test_denied_browser_starts_over(out, tailnet):
-    ask(out)
-    tailnet.post("/signins/deny", data={"id": outside.waiting(ME)[0].id}, headers=OWNER)
-    r = out.get("/-/signin/wait").json()
-    assert r["state"] == "denied"
-    text = out.get(r["to"]).text
-    assert "Ask to sign in" in text and "was denied" in text
-
-
 # --- the tailnet side -------------------------------------------------------------------
 
-def test_a_request_shows_for_its_login_alone(out, tailnet):
-    ask(out, "op@example.com")
-    [w] = outside.waiting("op@example.com")
-    assert w.code in tailnet.get("/files", headers=OP).text  # the banner, on every page
-    page = tailnet.get("/signins", headers=OP).text
-    assert w.code in page and 'action="/signins/allow"' in page
-    for other in (OWNER, VIEW):
-        assert w.code not in tailnet.get("/files", headers=other).text
-        assert w.code not in tailnet.get("/signins", headers=other).text
-        tailnet.post("/signins/allow", data={"id": w.id}, headers=other)
-    assert w.code not in tailnet.get("/outside", headers=OWNER).text
-    assert outside.waiting("op@example.com")  # neither of them could let it in
+def test_who_sees_the_form_for_a_code(tailnet, monkeypatch):
+    assert "switched off" in tailnet.get("/signins", headers=OP).text
+    monkeypatch.setattr(outside, "node", lambda: outside.Node(True, True, "Running", "files.example.ts.net", True))
+    text = tailnet.get("/signins", headers=OP).text
+    assert 'action="/signins/allow"' in text and "https://files.example.ts.net" in text
     no = {**as_("no@example.com"), "Origin": TAILNET}
     assert tailnet.get("/signins", headers=no).status_code == 403
-    assert tailnet.post("/signins/allow", data={"id": w.id},
-                        headers={**OP, "Origin": "https://evil.example"}).status_code == 403
-    assert outside.waiting("op@example.com")
+    code = outside.code_of(outside.new_token())
+    for headers in (no, {**OP, "Origin": "http://hut.example.ts.net"}, {**OP, "Origin": "https://evil.example"}):
+        r = tailnet.post("/signins/allow", data={"code": code}, headers=headers, follow_redirects=False)
+        assert r.status_code == 403 or "Not%20allowed" in r.headers["location"]
+    with auth.db() as c:
+        assert not c.execute("SELECT 1 FROM outside_codes").fetchone()
 
 
 def test_admin_ticks_and_owner_ends_any_session(out, tailnet, env):
@@ -344,7 +332,7 @@ def test_admin_ticks_and_owner_ends_any_session(out, tailnet, env):
     page = tailnet.get("/admin", headers=OWNER).text
     assert page.count('action="/admin/account/outside"') == 4 and page.count(" checked ") == 3
     assert tailnet.post("/admin/account/outside", data={"name": "no@example.com", "on": "1"}, headers=OP).status_code == 403
-    sign_in(out, tailnet, "op@example.com", OP)
+    sign_in(out, tailnet, OP)
     page = tailnet.get("/outside", headers=OWNER).text
     assert "op@example.com" in page and "Signed in from outside" in page
     assert tailnet.get("/outside", headers=OP).status_code == 403
@@ -357,16 +345,3 @@ def test_admin_ticks_and_owner_ends_any_session(out, tailnet, env):
     assert ["systemctl", "--user", "enable", "--now", *outside.UNITS] in calls
     tailnet.post("/outside/switch", data={"on": "0"}, headers=OWNER)
     assert ["systemctl", "--user", "disable", "--now", *outside.UNITS] in calls
-
-
-def test_the_browser_takes_its_request_back(out, tailnet):
-    ask(out)
-    [w] = outside.waiting(ME)
-    assert 'action="/-/signin/cancel"' in out.get("/-/signin").text
-    assert out.post("/-/signin/cancel", headers={"Origin": "https://evil.example"}).status_code == 403
-    assert outside.waiting(ME)
-    r = out.post("/-/signin/cancel", headers={"Origin": OUT}, follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"] == "/-/signin"
-    assert outside.waiting(ME) == [] and w.code not in tailnet.get("/files", headers=OWNER).text
-    assert 'name="login"' in out.get("/-/signin").text  # back to naming a login
-    assert out.get("/-/signin/wait").json()["state"] == "gone"

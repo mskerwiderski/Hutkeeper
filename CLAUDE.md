@@ -15,6 +15,11 @@ Web page that looks after a Linux machine running Claude Code. What it does:
 - **`outside_web.py` is on the internet**: a process of its own with the same
   gate, other sessions and only the Files pages. Nothing else goes in there, and
   it tells nobody which accounts exist. `tests/test_outside.py` walks its routes.
+- **Files of a project are somebody else's.** Never follow a link in one, never
+  write to a name it could have prepared, run git only in a trusted folder
+  (`projects.git_state`), and expect names and output that are no UTF-8.
+- **No request waits while it holds a thread** (`run_in_threadpool` has 40 for
+  all pages): refuse, or wait with a limiter of its own (`pages/files._PdfPage`).
 - **Never delete for good.** Projects, files and sessions move to a `.trash`.
 - **Never end Remote Control hard** (`kill`, `tmux kill-server`), only through
   systemd - otherwise a dead environment stays in the Claude app.

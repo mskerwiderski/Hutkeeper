@@ -10,7 +10,7 @@ from starlette.responses import HTMLResponse, JSONResponse
 
 from .. import auth, claudeenv, config, manage, outside, projects
 from .account import when
-from .base import back, confirm_attr, esc, live, owner_action, owner_page, page, who
+from .base import back, confirm_attr, esc, flash_of, live, owner_action, owner_page, page, who
 from .overview import reconnect_button
 
 
@@ -107,11 +107,11 @@ def admin_page(request: Request) -> HTMLResponse:
 <h3 class="first">Files from outside</h3>
 <p><span class="badge {"ok" if on else "muted"}">{"on" if on else "off"}</span>
 <span class="mono small">{esc(config.outside_host())}</span></p>
-<p class="muted small">Files on the internet for a computer that cannot reach Hutkeeper. A browser there names an
-account allowed above, and that account lets it in from here.</p>
+<p class="muted small">Files on the internet for a computer that cannot reach Hutkeeper. It shows a code,
+and an account allowed above lets it in from here.</p>
 <div class="actions"><a class="btn" href="/outside">Manage</a></div></div>
 </div></section>"""
-    return page("Admin", body, login, here="/admin", flash=request.query_params.get("msg", ""))
+    return page("Admin", body, login, here="/admin", flash=flash_of(request))
 
 
 def _link_page(request: Request, login: str, name: str, token: str) -> HTMLResponse:
@@ -264,7 +264,7 @@ def admin_login_page(request: Request) -> HTMLResponse:
 <button class="btn-ghost">Close</button></form></div>
 <p class="hint">This is <span class="mono">claude auth login</span> in a terminal on this machine. Hutkeeper passes
 on only the code you paste; the terminal ends by itself after {manage.LOGIN_MAX // 60} minutes.</p>{LOGIN_JS}"""
-    return page("Sign Claude in", body, login, here="/admin", flash=request.query_params.get("msg", ""))
+    return page("Sign Claude in", body, login, here="/admin", flash=flash_of(request))
 
 
 def admin_login_screen(request: Request) -> JSONResponse:

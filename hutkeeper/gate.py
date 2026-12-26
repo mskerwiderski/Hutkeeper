@@ -22,14 +22,18 @@ HEADERS = [(b"x-frame-options", b"DENY"), (b"referrer-policy", b"same-origin"),
 
 
 MAX_OPEN = 64 * 1024      # what somebody not signed in may send: a form or a passkey
+MAX_FORM = 4 * 1024 ** 2  # ... and somebody signed in: a long list of files. Forms are read into memory.
+UPLOAD = "/files/-/upload"  # goes to the disk as it comes, and looks at the room there itself
 
 
-def _small(request: Request) -> bool:
+def _small(request: Request, limit: int) -> bool:
     length = request.headers.get("content-length", "0")
-    return "transfer-encoding" not in request.headers and length.isdigit() and int(length) <= MAX_OPEN
+    return "transfer-encoding" not in request.headers and length.isdigit() and int(length) <= limit
 
 
 class Gate:
+    keep_nothing = False    # tells the browser to cache no page and no file
+
     def __init__(self, app) -> None:
         self.app = app
 
@@ -60,6 +64,8 @@ class Gate:
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers", []))
                 have = {k.lower() for k, _ in headers}
+                if self.keep_nothing and not scope["path"].startswith("/static/"):
+                    headers = [h for h in headers if h[0].lower() != b"cache-control"] + [(b"cache-control", b"no-store")]
                 headers += [(k, v) for k, v in HEADERS if k not in have]
                 # not over a cookie the page itself sets (signing out)
                 if renewed and b"set-cookie" not in have:
@@ -81,6 +87,6 @@ class Gate:
                 if here != "/" and to != "/setup":
                     to += f"?next={quote(here)}"
                 response = RedirectResponse(to, status_code=303)
-        elif login is None and not read and not _small(request):
-            response = base.error_page(None, 413, "Too large", "That is more than signing in needs.")
+        elif not read and scope["path"] != UPLOAD and not _small(request, MAX_FORM if login else MAX_OPEN):
+            response = base.error_page(login, 413, "Too large", "That is more than this page takes.")
         await (response or self.app)(scope, receive, guarded)

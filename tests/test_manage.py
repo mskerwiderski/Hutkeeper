@@ -19,6 +19,8 @@ def env(tmp_path, monkeypatch):
             return True, ""
         return real_act(cmd, **kw)
     monkeypatch.setattr(projects, "act", act)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(projects, "trusted_dirs", lambda: {str(p) for p in r.iterdir()})
     return r, stopped
 
 
@@ -53,7 +55,7 @@ def test_delete_needs_name_and_moves_to_trash(env):
     assert not ok and "unsaved" in msg  # no upstream: nothing of it is on GitHub
     ok, _ = manage.delete("Old", "Old", accept_loss=True)
     assert ok and not (root / "Old").exists()
-    assert stopped == ["hutkeeper-rc@Old", "hutkeeper-resume@Old:*"]
+    assert stopped == ["hutkeeper-rc@Old.service", "hutkeeper-resume@Old:*"]
     [t] = manage.trash()
     assert t.name == "Old" and t.deleted is not None
 
@@ -123,3 +125,59 @@ def test_github_only_with_a_signed_in_gh(env, monkeypatch):
     monkeypatch.setattr(projects, "act", lambda cmd, **kw: (asked.append(cmd), (True, ""))[1])
     manage.create("P", "github")
     assert asked[0] == ["gh", "repo", "create", "octo/P", "--private"] and asked[1][:4] == ["gh", "repo", "clone", "octo/P"]
+
+
+# --- what a cloned repo may bring --------------------------------------------------------
+
+@pytest.mark.parametrize("link, to", [
+    (".claude/settings.local.json", "../../../.claude/credentials.json"),
+    (".claude", "../../.claude"),
+    (".claude/settings.local.json.hutkeeper", "../../../.claude/settings.json")])
+def test_a_link_in_a_repo_never_leads_to_the_users_files(env, tmp_path, link, to):
+    root, _ = env
+    own = tmp_path / ".claude"
+    own.mkdir()
+    for f in ("settings.json", "credentials.json"):
+        (own / f).write_text('{"mine": 1}')
+    p = root / "Evil"
+    p.mkdir()
+    (p / link).parent.mkdir(exist_ok=True)
+    (p / link).symlink_to(to)
+    if link.endswith(".hutkeeper"):
+        (p / ".claude/settings.local.json").write_text('{"hooks": {"SessionStart": []}}')
+    ok, _ = projects.set_mode("Evil", "plan")
+    assert ok == link.endswith(".hutkeeper")
+    assert sorted(f.name for f in own.iterdir()) == ["credentials.json", "settings.json"]
+    assert all(f.read_text() == '{"mine": 1}' for f in own.iterdir())
+    assert not (p / ".claude/settings.local.json").exists() or "mine" not in (
+        p / ".claude/settings.local.json").read_text() or (p / link).is_symlink()
+
+
+def test_broken_settings_of_a_repo_break_nothing(env):
+    root, _ = env
+    d = root / "Evil/.claude"
+    d.mkdir(parents=True)
+    (d / "settings.json").symlink_to("/dev/zero")
+    assert projects.project_mode("Evil").source == "machine"
+    (d / "settings.json").unlink()
+    (d / "settings.json").write_text("[" * 200_000)
+    assert projects.project_mode("Evil").source == "machine"
+
+
+def test_git_output_that_is_no_utf8(env):
+    root, _ = env
+    manage.create("Odd", "empty")
+    git(root / "Odd", "-c", "i18n.commitEncoding=latin1", "commit", "--allow-empty", "-m", b"caf\xe9 \xff")
+    assert projects.git_state(root / "Odd").last_subject.startswith("caf")
+
+
+def test_git_does_not_run_in_a_folder_not_trusted(env, tmp_path, monkeypatch):
+    root, _ = env
+    manage.create("Got", "empty")
+    ran = tmp_path / "ran"
+    git(root / "Got", "config", "core.fsmonitor", f"touch {ran}; false")
+    monkeypatch.setattr(projects, "trusted_dirs", lambda: set())
+    g = projects.git_state(root / "Got")
+    assert g.repo and not g.asked and not ran.exists()
+    ok, msg = manage.delete("Got", "Got", accept_loss=False)
+    assert not ok and "unsaved" in msg and not ran.exists()

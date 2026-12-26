@@ -68,6 +68,8 @@ def test_address(machine, monkeypatch):
     assert doctor.address().state == doctor.OK
     monkeypatch.setenv("HUTKEEPER_URL", "hut.example.org")
     assert doctor.address().state == doctor.BAD
+    monkeypatch.setenv("HUTKEEPER_URL", "http://hut.example.org")
+    assert "https" in doctor.address().what and doctor.address().state == doctor.BAD
     monkeypatch.setenv("HUTKEEPER_URL", "")
     assert doctor.address().state == doctor.NOTE
     monkeypatch.setenv("HUTKEEPER_PORT", "9000")

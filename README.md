@@ -137,8 +137,8 @@ and nothing else - on the internet, through a second, separate Tailscale node wi
 3. In Hutkeeper: Admin → Files from outside → **Switch on**, then paste the key.
 4. Under Admin tick the accounts that may sign in from outside.
 
-A browser out there names an account and shows a code; that account sees the
-same code in Hutkeeper and allows it. No password is typed out there, and the
+A browser out there shows a code. Type it in Hutkeeper under Account → Files from
+outside, and that browser is in as you. No password is typed out there, and the
 session ends with the browser, after 12 hours at the latest.
 
 ### In the terminal of the machine

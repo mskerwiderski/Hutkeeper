@@ -15,7 +15,7 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse
 
-from .. import __version__, auth, config, outside, passkeys, projects
+from .. import __version__, auth, config, passkeys, projects
 
 APP_NAME = "Hutkeeper"
 
@@ -111,9 +111,8 @@ SEARCH_ICON = ('<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" strok
 
 
 def page(title: str, body: str, login: str | None = None, status: int = 200,
-         here: str = "/", flash: str = "", full: bool = False, banner: bool = True) -> HTMLResponse:
-    """full: as wide as the design goes. banner: a login sees its own sign-ins from
-    outside that wait (not on the page that answers them)."""
+         here: str = "/", flash: str = "", full: bool = False) -> HTMLResponse:
+    """full: as wide as the design goes."""
     nav = tabbar = jump = ""
     if login:
         role = auth.role_of(login)
@@ -131,8 +130,6 @@ def page(title: str, body: str, login: str | None = None, status: int = 200,
     if flash:
         lines = "<br>".join(esc(x) for x in flash.split("\n"))
         body = f'<div class="flash" data-msg>{lines}</div>' + body
-    if login and banner and not OUTSIDE.get():
-        body = outside_banner(login) + body
     return HTMLResponse(f"""<!doctype html>
 <html lang="en">
 <head>
@@ -225,6 +222,9 @@ def who(request: Request) -> tuple[str | None, str | None]:
     return login, auth.role_of(login)
 
 
+LOCAL = ("localhost", "127.0.0.1")
+
+
 def client_ip(request: Request) -> str:
     """Behind a proxy on this machine uvicorn puts the browser's address here."""
     return request.client.host if request.client else ""
@@ -232,16 +232,18 @@ def client_ip(request: Request) -> str:
 
 def same_origin(request: Request) -> bool:
     """The browser sends the session cookie also with a request another web
-    page makes it send. So actions only come from our own pages."""
+    page makes it send. So actions only come from our own pages - and not from
+    http://, where anybody on the way could have written the page."""
     origin = request.headers.get("origin")
     if origin:
-        return urlparse(origin).netloc == request.headers.get("host", "")
+        o = urlparse(origin)
+        return o.netloc == request.headers.get("host", "") and (o.scheme == "https" or o.hostname in LOCAL)
     return request.headers.get("sec-fetch-site") == "same-origin"
 
 
 def _plain(request: Request) -> bool:
     """http://localhost, through an SSH tunnel: the one address without HTTPS."""
-    return request.url.scheme == "http" and request.url.hostname in ("localhost", "127.0.0.1")
+    return request.url.scheme == "http" and request.url.hostname in LOCAL
 
 
 def cookie_name(request: Request) -> str:
@@ -264,6 +266,12 @@ def safe_next(url: str) -> str:
 
 def back(url: str, msg: str) -> RedirectResponse:
     return RedirectResponse(f"{url}?msg={quote(msg)}", status_code=303)
+
+
+def flash_of(request: Request) -> str:
+    """What `back` said - but not what a link from elsewhere puts into our mouth."""
+    ours = request.headers.get("sec-fetch-site", "same-origin") == "same-origin"
+    return request.query_params.get("msg", "") if ours else ""
 
 
 def denied(login: str | None) -> HTMLResponse:
@@ -329,17 +337,6 @@ def confirm_attr(text: str) -> str:
     return f'data-confirm="{esc(text)}"'
 
 
-# --- files from outside: sign-ins and the node (owner only) ----------------------
-
-def outside_banner(login: str) -> str:
-    ws = outside.waiting(login)
-    if not ws:
-        return ""
-    codes = ", ".join(w.code for w in ws)
-    return (f'<div class="flash">Sign-in from outside waiting - code <b class="mono">{esc(codes)}</b>. '
-            '<a href="/signins">Review</a></div>')
-
-
 def owner_page(request: Request) -> tuple[str | None, HTMLResponse | None]:
     login, role = who(request)
     if role is None:
@@ -376,7 +373,7 @@ async def confirmed(request: Request) -> HTMLResponse | None:
     form, error = await request.form(), ""
     if form.get("confirm_password"):
         ok, error = await run_in_threadpool(auth.check_password, session.account,
-                                            str(form["confirm_password"]), client_ip(request))
+                                            str(form["confirm_password"]), client_ip(request), session.id)
         if ok:
             auth.confirm_session(session)
             return None
@@ -399,8 +396,9 @@ async def confirmed(request: Request) -> HTMLResponse | None:
                     + '<p>This changes who gets in. Hutkeeper asks again when you last confirmed more than '
                     f'{auth.FRESH_MINUTES} minutes ago.</p>'
                     f'<form method="post" action="{esc(quote(request.url.path))}" class="stack">{sent}'
-                    + OR.join(ways) + '</form></div>', a.name, 403, banner=False,
-                    here="/account" if request.url.path.startswith("/account") else "/admin")
+                    + OR.join(ways) + '</form></div>', a.name, 403,
+                    here=next((h for p, h in (("/account", "/account"), ("/signins", "/files"))
+                               if request.url.path.startswith(p)), "/admin"))
     response.headers["Cache-Control"] = "no-store"
     return response
 

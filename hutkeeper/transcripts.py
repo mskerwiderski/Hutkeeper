@@ -21,7 +21,7 @@ from pathlib import Path
 from . import projects
 
 TRASH = ".trash"
-STAMP_RE = re.compile(r"^\d{8}-\d{6}(?:\.\d+)?$")  # a trash folder: <time>, <time>.<n>
+STAMP_RE = re.compile(r"^\d{8}-\d{6}(?:\.\d+)?\Z")  # a trash folder: <time>, <time>.<n>
 
 
 def folder(name: str) -> Path:

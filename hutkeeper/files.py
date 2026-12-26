@@ -19,6 +19,7 @@ there. Only "Empty trash" removes for good.
 """
 
 import io
+import lzma
 import os
 import re
 import shutil
@@ -29,6 +30,7 @@ import threading
 import time
 import unicodedata
 import zipfile
+import zlib
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -45,7 +47,7 @@ FROM = ".from"           # in a trash folder: where its item was, below the proj
 RESERVE = 2 << 30        # an upload never leaves the machine's disk with less than 2 GB free
 MAX_DEPTH = 32
 SEARCH_MAX = 300
-STAMP_RE = re.compile(r"^\d{8}-\d{6}(?:\.\d+)?$")
+STAMP_RE = re.compile(r"^\d{8}-\d{6}(?:\.\d+)?\Z")
 
 # Shown in the browser; everything else is only offered as a download. Text
 # goes out as text/plain (with nosniff), so an .html or .svg never runs as a
@@ -68,8 +70,11 @@ def trash_dir() -> Path:
 
 def valid_part(name: str) -> bool:
     """One file or folder name: no path in it, nothing hidden."""
-    return (bool(name) and not name.startswith(".") and not any(c in name for c in "/\\\0")
-            and len(name.encode()) <= 255)
+    try:
+        return (bool(name) and not name.startswith(".") and not any(c in name for c in "/\\\0")
+                and len(name.encode()) <= 255)
+    except UnicodeEncodeError:  # a name on the disk that is no UTF-8: no link could name it
+        return False
 
 
 def split(rel: str) -> list[str] | None:
@@ -420,7 +425,7 @@ def unzip(z: Path) -> str:
     one), else in a folder named after the ZIP. Hidden entries and __MACOSX
     stay out. The ZIP itself then goes - it is only how a folder travels, its
     original stays on the device. What happened, in a few words."""
-    base, n = rel_of(z.parent), 0
+    base, n, deep = rel_of(z.parent), 0, 0
     try:
         with zipfile.ZipFile(z) as zf:
             items = []
@@ -438,13 +443,18 @@ def unzip(z: Path) -> str:
             for ps, info in items:
                 t, _ = target("/".join([base, *ps]))
                 if t is None:  # nested too deep
+                    deep += 1
                     continue
                 with zf.open(info) as src, incoming(t) as dst:
                     shutil.copyfileobj(src, dst, 1 << 20)
                 n += 1
-    except (zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError, OSError) as e:
+    except (zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError, OSError,
+            zlib.error, lzma.LZMAError) as e:
         return f"{z.name} could not be unpacked ({e}) - it stays, {n} file(s) came out."
-    z.unlink()
+    if deep:
+        return f"{z.name} stays: {deep} file(s) in it are nested too deep, {n} came out."
+    if z.is_file():  # what came out may have taken its place, it is in the trash then
+        z.unlink()
     return f"{z.name} unpacked: {n} file(s) in {base}/{tops.pop()}/."
 
 
@@ -457,18 +467,18 @@ def zip_items(rels: Iterable[str]) -> list[tuple[Path, str]]:
     if not paths:
         return []
     base = Path(os.path.commonpath([str(p.parent) for p in paths]))
-    out = []
+    out: dict[Path, str] = {}  # each once, also when a folder and something in it are picked
     for p in paths:
         if not p.is_dir():
-            out.append((p, p.relative_to(base).as_posix()))
+            out[p] = p.relative_to(base).as_posix()
             continue
         for dirpath, dirs, names in os.walk(p):
             dirs[:] = sorted(x for x in dirs if valid_part(x))
             for name in sorted(names):
                 f = Path(dirpath) / name
                 if valid_part(name) and _regular(f):
-                    out.append((f, f.relative_to(base).as_posix()))
-    return out
+                    out[f] = f.relative_to(base).as_posix()
+    return list(out.items())
 
 
 class _Chunks(io.RawIOBase):
@@ -512,6 +522,16 @@ def zip_stream(items: list[tuple[Path, str]], password: str = "") -> Iterator[by
 
 
 MIN_PASSWORD = 8
+_encrypting = threading.Lock()  # one at a time: each needs its size on the disk
+
+
+def no_encrypted_zip(items: list[tuple[Path, str]]) -> str:
+    """Why these files cannot become an encrypted zip now, or ''."""
+    if _encrypting.locked():
+        return "Another encrypted ZIP is being made - try again in a moment."
+    if not room_for(sum(st.st_size for p, _ in items if (st := _regular(p)))):
+        return "Not enough room on this machine's disk for an encrypted ZIP of that."
+    return ""
 
 
 def _aes_zip(items: list[tuple[Path, str]], password: str) -> Iterator[bytes]:
@@ -520,28 +540,37 @@ def _aes_zip(items: list[tuple[Path, str]], password: str) -> Iterator[bytes]:
     so each entry carries its sizes up front like any other ZIP,
     which open in macOS, Windows 11, 7-Zip and iOS Files."""
     with tempfile.TemporaryFile(dir=root()) as tmp:
-        with pyzipper.AESZipFile(tmp, "w", compression=pyzipper.ZIP_DEFLATED,
-                                 encryption=pyzipper.WZ_AES) as z:
-            z.setpassword(password.encode())
-            for p, name in items:
-                if _regular(p):
-                    z.write(p, name, compresslevel=1)
+        if not _encrypting.acquire(blocking=False):  # no thread waits here
+            raise RuntimeError("another encrypted ZIP is being made")
+        try:
+            _write_aes(tmp, items, password)
+        finally:
+            _encrypting.release()
         tmp.seek(0)
         while chunk := tmp.read(1 << 20):
             yield chunk
+
+
+def _write_aes(tmp: BinaryIO, items: list[tuple[Path, str]], password: str) -> None:
+    with pyzipper.AESZipFile(tmp, "w", compression=pyzipper.ZIP_DEFLATED, encryption=pyzipper.WZ_AES) as z:
+        z.setpassword(password.encode())
+        for p, name in items:
+            if _regular(p):
+                z.write(p, name, compresslevel=1)
 
 
 # --- preview: what the viewer page shows ----------------------------------------------
 
 MAX_PAGES = 100                         # more: the rest only by download
 TEXT_PREVIEW = 512 * 1024
-_drawing = threading.BoundedSemaphore(2)  # a Pi: two pages drawn at a time
+# A PDF of a few bytes can ask for a picture of many GB
+_LIMITS = ["prlimit", "--as=1000000000", "--cpu=20", "--"]
 
 
 def pdf_pages(p: Path) -> tuple[int, list[tuple[float, float]]]:
     """Page count and the size (pt, as shown) of the first MAX_PAGES pages;
     (0, []) if poppler cannot read the file."""
-    out = projects.run(["pdfinfo", "-f", "1", "-l", str(MAX_PAGES), str(p)])
+    out = projects.run([*_LIMITS, "pdfinfo", "-f", "1", "-l", str(MAX_PAGES), str(p)])
     total = re.search(r"^Pages:\s+(\d+)", out, re.M)
     rot = {int(n): int(r) for n, r in re.findall(r"^Page\s+(\d+) rot:\s+(\d+)", out, re.M)}
     sizes = []
@@ -552,13 +581,12 @@ def pdf_pages(p: Path) -> tuple[int, list[tuple[float, float]]]:
 
 def pdf_page_png(p: Path, n: int) -> bytes | None:
     """Page n (from 1) as a PNG, 1240 px wide - sharp on a phone."""
-    with _drawing:
-        try:
-            r = subprocess.run(["pdftoppm", "-png", "-singlefile", "-f", str(n), "-l", str(n),
-                                "-scale-to-x", "1240", "-scale-to-y", "-1", str(p)],
-                               capture_output=True, timeout=30)
-        except (OSError, subprocess.TimeoutExpired):
-            return None
+    try:
+        r = subprocess.run([*_LIMITS, "pdftoppm", "-png", "-singlefile", "-f", str(n), "-l", str(n),
+                            "-scale-to-x", "1240", "-scale-to-y", "-1", str(p)],
+                           capture_output=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
     return r.stdout if r.returncode == 0 and r.stdout else None
 
 

@@ -18,7 +18,7 @@ from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
+from starlette.responses import JSONResponse, RedirectResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -31,6 +31,8 @@ COOKIE, ASKED = "__Host-hutkeeper-files", "__Host-hutkeeper-asked"
 
 
 class OutsideGate(Gate):
+    keep_nothing = True     # it may be a computer of others
+
     def is_open(self, path: str) -> bool:
         return path == "/-/signin" or path.startswith(("/-/signin/", "/static/"))
 
@@ -57,90 +59,62 @@ def _forget(response, name: str) -> None:
     response.delete_cookie(name, path="/", secure=True, httponly=True, samesite="lax")
 
 
-# Asks every 2 s what became of the request; once allowed the answer brings
-# the session cookie, and Files opens.
+# Asks every 2 s whether the code was typed; the answer then brings the session
+# cookie. When its time is over the page shows a new one.
 WAIT_JS = """<script>
 (() => {
-  async function poll() {
+  const wait = document.currentScript.dataset.wait;
+  async function ask() {
     try {
-      const r = await fetch('/-/signin/wait', {credentials: 'same-origin', cache: 'no-store'});
-      const d = await r.json();
-      if (d.state !== 'waiting') return location.replace(d.to);
+      const d = await (await fetch(wait, {credentials: 'same-origin', cache: 'no-store'})).json();
+      if (d.to) return location.replace(d.to);
     } catch (e) { /* the network blinked: ask again */ }
-    setTimeout(poll, 2000);
+    setTimeout(ask, 2000);
   }
-  setTimeout(poll, 2000);
+  setTimeout(ask, 2000);
 })();
 </script>"""
 
 
-def _signin_page(body: str, status: int = 200) -> HTMLResponse:
-    return base.page("Sign in", f'<div class="card narrow signin">{body}</div>', status=status)
+def _goal(request: Request) -> str:
+    """Where to once in: Files, or the file a link named."""
+    to = base.safe_next(request.query_params.get("next", ""))
+    return to if to.startswith("/files") else "/files"
 
 
 def signin_page(request: Request):
-    if request.scope.get("hutkeeper.login"):
-        return RedirectResponse("/files", status_code=303)
-    code, login = outside.request_of(request.cookies.get(ASKED, ""))
-    to = base.safe_next(request.query_params.get("next", ""))
-    if code:
-        return _signin_page(f"""<h1>Allow this browser</h1>
-<p>Open Hutkeeper as <b>{esc(login)}</b> - on your phone, say - and allow the
-sign-in with this code:</p>
-<p class="signin-code mono">{esc(code)}</p>
-<p class="muted small">Hutkeeper shows it to {esc(login)} alone, on every page while it waits and under
-Sign-ins. Allow it only if the code there is the one here. This page goes on by itself; the request ends
-after {outside.REQUEST_MINUTES} minutes. Nothing shows up there? Then there is no such account, or an owner has
-not allowed it to sign in from outside (Admin).</p>
-<noscript><p><a class="btn" href="/-/signin/wait?go=1">Continue</a></p></noscript>
-<form method="post" action="/-/signin/cancel"><button class="btn-ghost">Cancel</button></form>{WAIT_JS}""")
-    note = request.query_params.get("msg", "")
-    return _signin_page(f"""<h1>Hutkeeper Files</h1>
-{f'<p class="error">{esc(note)}</p>' if note else ''}
-<p>Name your Hutkeeper account; you then allow this browser on a device where you are signed in
-to Hutkeeper. You stay signed in until the browser closes, {outside.SESSION_HOURS} hours at the
-latest.</p>
-<form method="post" action="/-/signin" class="stack"><input type="hidden" name="next" value="{esc(to)}">
-<label>Account<input name="login" required autocomplete="username" autocapitalize="off"
- spellcheck="false"></label>
-<div class="actions"><button>Ask to sign in</button></div></form>""")
-
-
-async def signin_ask(request: Request):
-    form = await request.form()
-    name, to = str(form.get("login", "")), base.safe_next(str(form.get("next", "")))
-    asked = await run_in_threadpool(outside.ask, name, base.client_ip(request), request.headers.get("user-agent", ""),
-                                    to if to.startswith("/files") else "/files")
-    if asked is None:
-        return RedirectResponse("/-/signin?msg=" + quote("Too many sign-ins wait already - try again in a "
-                                                         "few minutes."), status_code=303)
-    response = RedirectResponse("/-/signin", status_code=303)
-    _cookie(response, ASKED, asked[0], max_age=outside.REQUEST_MINUTES * 60)
+    to = _goal(request)
+    if request.scope["hutkeeper.login"]:
+        return RedirectResponse(to, status_code=303)
+    token = request.cookies.get(ASKED, "")
+    if not outside.code_of(token):
+        token = outside.new_token()
+    here = f"/-/signin/wait?next={quote(to)}"
+    response = base.page("Sign in", f"""<div class="card narrow signin"><h1>Hutkeeper Files</h1>
+{'<p>You are signed out.</p>' if "out" in request.query_params else ''}
+<p>Open Hutkeeper on a device where you are signed in, your phone say. There, under
+<b>Account → Files from outside</b>, type this code:</p>
+<p class="signin-code mono">{esc(outside.code_of(token))}</p>
+<p class="muted small">This page then goes on by itself. You stay signed in until the browser closes,
+{outside.SESSION_HOURS} hours at the latest. Nothing happens? Then the code was mistyped, or your account may not sign
+in from outside: an owner allows it under Admin.</p>
+<noscript><p><a class="btn" href="{esc(here)}&amp;go=1">Continue</a></p></noscript></div>
+{WAIT_JS.replace("<script>", f'<script data-wait="{esc(here)}">', 1)}""")
+    _cookie(response, ASKED, token, max_age=outside.CODE_MINUTES * 60)
     return response
 
 
-async def signin_cancel(request: Request):
-    """Back to naming an account; the request is gone everywhere."""
-    await run_in_threadpool(outside.withdraw, request.cookies.get(ASKED, ""))
-    response = RedirectResponse("/-/signin", status_code=303)
-    _forget(response, ASKED)
-    return response
-
-
-ENDED = {"denied": "That sign-in was denied.", "gone": "That sign-in has ended - ask again."}
-
-
-async def signin_wait(request: Request):
-    """What became of the request - for WAIT_JS, or with ?go as a link without it."""
-    state, session, to = await run_in_threadpool(outside.poll, request.cookies.get(ASKED, ""))
-    if state in ENDED:
-        to = "/-/signin?msg=" + quote(ENDED[state])
-    response = (RedirectResponse(to or "/-/signin", status_code=303) if "go" in request.query_params else
-                JSONResponse({"state": state, "to": to}))
-    response.headers["Cache-Control"] = "no-store"
+def signin_wait(request: Request):
+    """Whether the code was typed - for WAIT_JS, or with ?go as a link without it."""
+    token, to = request.cookies.get(ASKED, ""), _goal(request)
+    session = outside.enter(token, base.client_ip(request), request.headers.get("user-agent", ""))
+    again = f"/-/signin?next={quote(to)}"
+    if "go" in request.query_params:
+        response = RedirectResponse(to if session else again, status_code=303)
+    else:
+        response = JSONResponse({"to": to if session else "" if outside.code_of(token) else again})
     if session:
         _cookie(response, COOKIE, session)  # no max-age: it ends with the browser
-    if state != "waiting":
         _forget(response, ASKED)
     return response
 
@@ -155,7 +129,7 @@ def signout_page(request: Request):
 
 async def signout(request: Request):
     await run_in_threadpool(outside.end, "", request.cookies.get(COOKIE, ""))
-    response = RedirectResponse("/-/signin?msg=" + quote("Signed out."), status_code=303)
+    response = RedirectResponse("/-/signin?out=1", status_code=303)
     _forget(response, COOKIE)
     return response
 
@@ -167,9 +141,7 @@ def home(request: Request):
 pages = Starlette(routes=[
     Route("/", home),
     Route("/-/signin", signin_page),
-    Route("/-/signin", signin_ask, methods=["POST"]),
     Route("/-/signin/wait", signin_wait),
-    Route("/-/signin/cancel", signin_cancel, methods=["POST"]),
     Route("/-/signout", signout_page),
     Route("/-/signout", signout, methods=["POST"]),
     Route("/files", files.files_page),

@@ -303,3 +303,60 @@ def test_new_folder(client, fs):
     assert client.post("/files/-/mkdir", data={"dir": "A", "name": "x"}, headers=VIEWER).status_code == 403
     assert 'data-mkdir="' not in client.get("/files/A", headers={**as_("v@example.com")}).text
     assert not (fs / "A/x").exists()
+
+
+# --- hostile files and requests ----------------------------------------------------------
+
+def test_a_name_that_is_no_utf8_breaks_no_page(client, fs):
+    os.close(os.open(os.fsencode(fs / "A") + b"/bad\xff.txt", os.O_CREAT | os.O_WRONLY))
+    assert client.get("/files/A", headers=OWNER).status_code == 200
+    assert client.get("/files", params={"q": "bad"}, headers=OWNER).status_code == 200
+
+
+def test_an_upload_says_how_long_it_is(client, fs):
+    r = put(client, "x.txt", iter([b"x" * 10]))
+    assert r.status_code == 411 and not (fs / "A/x.txt").exists()
+
+
+def test_zip_that_replaces_itself_or_is_damaged(client, fs):
+    assert put(client, "s.zip", zip_of({"s.zip/a.txt": b"a", "s.zip/b.txt": b"b"}), unzip="1").json()["ok"]
+    assert (fs / "A/s.zip/a.txt").read_bytes() == b"a"
+    good = zip_of({"a.txt": b"hello world, hello world, hello world" * 20})
+    i = good.index(b"a.txt") + 5
+    bad = good[:i] + b"\xff" * 12 + good[i + 12:]
+    r = put(client, "bad.zip", bad, unzip="1")
+    assert r.status_code == 200 and "could not be unpacked" in r.json()["msg"] and (fs / "A/bad.zip").exists()
+
+
+def test_zip_with_files_too_deep_stays(client, fs):
+    deep = "/".join(["d"] * 40) + "/x.txt"
+    msg = put(client, "deep.zip", zip_of({"t/a.txt": b"a", "t/" + deep: b"x"}), unzip="1").json()["msg"]
+    assert "too deep" in msg and (fs / "A/deep.zip").exists()
+
+
+def test_encrypted_zip_needs_room_and_its_turn(client, fs, monkeypatch):
+    form = {"f": ["A", "A/Docs", "A/Docs/Sub/b.txt"], "password": "correct-horse"}
+    assert len(files.zip_items(form["f"])) == len(files.zip_items(["A"]))  # each file once
+    with files._encrypting:
+        r = client.post("/files/-/zip", data=form, headers=VIEWER, follow_redirects=False)
+        assert r.status_code == 303 and "Another" in r.headers["location"]
+    assert client.post("/files/-/zip", data=form, headers=VIEWER).content[:2] == b"PK"
+    assert not files._encrypting.locked()
+    monkeypatch.setattr(files, "RESERVE", 1 << 60)
+    r = client.post("/files/-/zip", data=form, headers=VIEWER, follow_redirects=False)
+    assert r.status_code == 303 and "room" in r.headers["location"]
+
+
+@pytest.mark.skipif(not shutil.which("pdftoppm"), reason="no poppler")
+def test_a_pdf_that_wants_gigabytes_does_not_get_them(client, fs):
+    objs = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 1 14000]>>"]
+    out, at = b"%PDF-1.4\n", []
+    for n, o in enumerate(objs, 1):
+        at.append(len(out))
+        out += b"%d 0 obj" % n + o + b"endobj\n"
+    x = len(out)
+    out += b"xref\n0 4\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % a for a in at)
+    (fs / "A/tall.pdf").write_bytes(out + b"trailer<</Size 4/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % x)
+    r = client.get("/files/A/tall.pdf?page=1", headers=VIEWER)
+    assert r.status_code == 404 or len(r.content) < 1000  # poppler gives up: an empty picture

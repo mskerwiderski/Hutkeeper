@@ -1,6 +1,6 @@
 [project]
 name = "hutkeeper"
-version = "0.4.0"
+version = "0.5.0"
 description = "Looks after a Linux machine that runs Claude Code: projects, Remote Control, sessions, plugins, files"
 license = "MIT"
 requires-python = ">=3.12"
@@ -8,11 +8,11 @@ readme = "README.md"
 dependencies = [
     # Upper bounds are deliberate: install.sh installs whatever is newest
     # within them, and a major release may break the app.
-    "starlette>=0.40,<1",
+    "starlette>=1.3.1,<2",
     "uvicorn>=0.32,<1",
     "python-multipart>=0.0.9,<1",
     # encrypted ZIPs (AES-256) in the "Send" dialog
-    "pyzipper>=0.3.6,<0.4",
+    "pyzipper>=0.4,<0.5",
     # passkeys
     "webauthn>=2.7,<4",
 ]

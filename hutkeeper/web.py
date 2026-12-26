@@ -30,7 +30,7 @@ from .pages.admin import (
     admin_login_cancel, admin_login_code, admin_login_page, admin_login_screen, admin_login_start,
     account_action, admin_page, admin_reconnect, admin_timezone)
 from .pages.outside import (
-    outside_connect, outside_end, outside_funnel, outside_page, outside_switch, signins_answer,
+    outside_connect, outside_end, outside_funnel, outside_page, outside_switch, signins_allow,
     signins_end, signins_page)
 from .pages.signin import (
     confirm_passkey, setup, setup_page, signin_page, signin_passkey, signin_password, signout, welcome_page,
@@ -98,8 +98,7 @@ pages = Starlette(lifespan=lifespan, routes=[
     Route("/outside/funnel", outside_funnel, methods=["POST"]),
     Route("/outside/end", outside_end, methods=["POST"]),
     Route("/signins", signins_page),
-    Route("/signins/allow", signins_answer, methods=["POST"]),
-    Route("/signins/deny", signins_answer, methods=["POST"]),
+    Route("/signins/allow", signins_allow, methods=["POST"]),
     Route("/signins/end", signins_end, methods=["POST"]),
     Route("/", overview),
     Route("/project/{name}/rc", remote_control, methods=["POST"]),

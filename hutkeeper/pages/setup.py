@@ -6,7 +6,7 @@ from starlette.responses import HTMLResponse, JSONResponse
 
 from .. import auth, manage, projects, transcripts
 from .base import (
-    ago, back, confirm_attr, denied, esc, guard, human_size, machine_mode_text, mode_options,
+    ago, back, confirm_attr, denied, esc, flash_of, guard, human_size, machine_mode_text, mode_options,
     operator_page, page, refused, who)
 
 TRUST_TEXT = ("Sessions started here can read, edit and execute files, and this folder's "
@@ -93,7 +93,7 @@ def trust_page(request: Request) -> HTMLResponse:
     if not projects.valid_name(name) or not (projects.root() / name).is_dir():
         return back("/", "No such project.")
     r = projects.remote_state(name)
-    flash = request.query_params.get("msg", "")
+    flash = flash_of(request)
     if r.active:
         body = (f'<h1>Trust {esc(name)}</h1><div class="card narrow"><p><span class="badge ok">'
                 f'trusted</span> Remote Control for {esc(name)} is running.</p>'
@@ -249,7 +249,7 @@ def trash_page(request: Request) -> HTMLResponse:
             f'<p class="hint">{esc(projects.root() / manage.TRASH)} · {human_size(total)}. '
             'Restored projects come back with Remote Control off. Empty trash removes the '
             'project folders and the deleted sessions below for good.</p>' + _trashed_sessions())
-    return page("Trash", body, login, flash=request.query_params.get("msg", ""))
+    return page("Trash", body, login, flash=flash_of(request))
 
 
 def _trashed_sessions() -> str:

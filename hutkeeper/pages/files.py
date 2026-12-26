@@ -4,13 +4,14 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
+from anyio import CapacityLimiter, to_thread
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
 from .. import auth, files, projects
 from .base import (
-    OUTSIDE, ago, back, confirm_attr, denied, esc, file_url, guard, human_size, live, page, refused,
+    OUTSIDE, ago, back, confirm_attr, denied, esc, file_url, flash_of, guard, human_size, live, page, refused,
     same_origin, who)
 
 
@@ -42,7 +43,8 @@ SEND_HTML = f"""<div class="modal" id="send" role="dialog" aria-modal="true" ari
 <div class="row"><input id="send-password" name="password" form="send-dl" autocomplete="off"
  spellcheck="false" autocapitalize="off" minlength="{files.MIN_PASSWORD}" maxlength="64"
  aria-label="Password for the ZIP"><button type="button" class="btn-ghost btn-sm" data-send-copy>Copy</button></div>
-<p class="muted small">Send the password separately, e.g. by text message - Hutkeeper does not keep it.</p>
+<p class="muted small">Send the password separately, e.g. by text message - Hutkeeper does not keep it. The names of the files stay
+readable without it.</p>
 </div>
 <section class="send-way" id="send-share" hidden>
 <h3>Share from this device</h3>
@@ -412,7 +414,7 @@ def files_page(request: Request) -> HTMLResponse:
     if role is None:
         return denied(login)
     operate, q = auth.can_operate(role), request.query_params.get("q", "").strip()
-    flash = request.query_params.get("msg", "")
+    flash = flash_of(request)
     if q:
         es = files.search(q)
         here = "/files?q=" + quote(q)
@@ -455,7 +457,7 @@ def _folder_page(request: Request, login: str | None, operate: bool, rel: str, d
             + (_upload_card(rel) if operate else "")
             + live(listing + _files_foot())
             + FILES_JS + SEND_HTML + SEND_JS + (UPLOAD_JS if operate else ""))
-    return page(d.name, body, login, here="/files", flash=request.query_params.get("msg", ""))
+    return page(d.name, body, login, here="/files", flash=flash_of(request))
 
 
 def file_or_folder(request: Request):
@@ -486,7 +488,9 @@ async def files_upload(request: Request):
     if t is None:
         return JSONResponse({"ok": False, "msg": why}, status_code=400)
     length = request.headers.get("content-length", "")
-    if not files.room_for(int(length) if length.isdigit() else 0):
+    if not length.isdigit():  # every browser says it
+        return JSONResponse({"ok": False, "msg": "An upload has to say how long it is."}, status_code=411)
+    if not files.room_for(int(length)):
         return JSONResponse({"ok": False, "msg": "Not enough room on this machine's disk."}, status_code=507)
     try:
         with files.incoming(t) as f:
@@ -517,6 +521,8 @@ async def files_zip(request: Request):
     password = str(form.get("password") or "")
     if password and len(password) < files.MIN_PASSWORD:
         return back(back_to, f"The password needs at least {files.MIN_PASSWORD} characters.")
+    if password and (why := await run_in_threadpool(files.no_encrypted_zip, items)):
+        return back(back_to, why)
     if len(picked) == 1 and len(items) == 1 and not password and form.get("zip") != "1" \
             and files.resolve(picked[0]) == items[0][0]:  # one file, picked as such: no zip
         return RedirectResponse(file_url(picked[0]) + "?download=1", status_code=303)
@@ -567,14 +573,29 @@ def _serve(p: Path, name: str, request: Request) -> Response:
                         headers=headers)
 
 
+_drawing = CapacityLimiter(2)  # a Pi: two pages drawn at a time
+
+
+class _PdfPage(Response):
+    """Waits for its turn without holding a thread: every other page needs one."""
+
+    def __init__(self, p: Path, n: int) -> None:
+        super().__init__()
+        self.p, self.n = p, n
+
+    async def __call__(self, scope, receive, send) -> None:
+        png = await to_thread.run_sync(files.pdf_page_png, self.p, self.n, limiter=_drawing)
+        page = _NO_PAGE if png is None else Response(png, media_type="image/png", headers={
+            "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400"})
+        await page(scope, receive, send)
+
+
+_NO_PAGE = Response("No such page.", status_code=404, media_type="text/plain")
+
+
 def _pdf_page(p: Path, n: str) -> Response:
-    png = None
-    if p.suffix.lower() == ".pdf" and n.isdigit() and 0 < int(n) <= files.MAX_PAGES:
-        png = files.pdf_page_png(p, int(n))
-    if png is None:
-        return Response("No such page.", status_code=404, media_type="text/plain")
-    return Response(png, media_type="image/png", headers={
-        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400"})
+    ok = p.suffix.lower() == ".pdf" and n.isascii() and n.isdigit() and 0 < int(n[:9]) <= files.MAX_PAGES
+    return _PdfPage(p, int(n)) if ok else _NO_PAGE
 
 
 # The iPhone web app shows a file opened on its own (a PDF, an image) with no
@@ -677,7 +698,7 @@ def files_trash_page(request: Request) -> HTMLResponse:
             f'<p class="hint">{esc(files.trash_dir())} · {human_size(size)}. Restore puts a file or '
             'folder back where it was; if something of that name is there again, the restored one '
             'gets -restored in its name. Empty trash deletes for good.</p>')
-    return page("Files trash", body, login, here="/files", flash=request.query_params.get("msg", ""))
+    return page("Files trash", body, login, here="/files", flash=flash_of(request))
 
 
 def files_trashed(request: Request):

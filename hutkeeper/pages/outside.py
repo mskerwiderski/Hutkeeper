@@ -1,4 +1,4 @@
-"""Files from outside: sign-ins to allow, and the node (owner only)."""
+"""Files from outside: letting a browser in, ending it, and the node (owner only)."""
 
 import time
 from datetime import datetime, timezone
@@ -8,8 +8,9 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
 from .. import auth, config, outside
+from .signin import device
 from .base import (
-    ago, back, confirm_attr, denied, esc, live, owner_action, owner_page, page, refused, same_origin, who)
+    ago, back, confirm_attr, confirmed, denied, esc, flash_of, live, owner_action, owner_page, page, refused, same_origin, who)
 
 
 def _when(ts: float) -> datetime:
@@ -22,7 +23,7 @@ def _sessions_table(ss: list[outside.Session], action: str, show_login: bool) ->
     rows = "".join(
         '<tr><td class="title">' + (f'<b>{esc(x.login)}</b><div class="small">{esc(x.ip) or "–"}</div>'
                                      if show_login else esc(x.ip) or "–")
-        + f'<div class="small muted">{esc(x.agent)}</div></td>'
+        + f'<div class="small muted">{esc(device(x.agent))}</div></td>'
         f'<td class="small muted" data-label="Since">{ago(_when(x.created))}</td>'
         f'<td class="small muted" data-label="Last seen">{ago(_when(x.seen))}</td>'
         f'<td class="small muted" data-label="Ends">in {max(0, int((x.expires - now) // 3600))} h '
@@ -37,26 +38,8 @@ def _sessions_table(ss: list[outside.Session], action: str, show_login: bool) ->
             if ss else '<div class="empty">No browser is signed in from outside.</div>')
 
 
-def _signins_lists(login: str) -> str:
-    ws = outside.waiting(login)
-    rows = "".join(
-        f'<tr><td class="title"><b class="mono code">{esc(w.code)}</b></td>'
-        f'<td data-label="From">{esc(w.ip) or "–"}<div class="small muted">{esc(w.agent)}</div></td>'
-        f'<td class="small muted" data-label="Asked">{ago(_when(w.created))}</td>'
-        '<td class="actions"><div class="rowbtns">'
-        f'<form method="post" action="/signins/allow" class="inline"><input type="hidden" name="id" '
-        f'value="{esc(w.id)}"><button class="btn-sm">Allow</button></form>'
-        f'<form method="post" action="/signins/deny" class="inline"><input type="hidden" name="id" '
-        f'value="{esc(w.id)}"><button class="btn-ghost btn-sm">Deny</button></form></div></td></tr>' for w in ws)
-    waiting = ('<div class="tablewrap"><table class="cards"><thead><tr><th>Code</th><th>From</th><th>Asked</th>'
-               f'<th></th></tr></thead><tbody>{rows}</tbody></table></div>' if ws else
-               '<div class="empty">No browser waits to sign in as you.</div>')
-    return (f'<h2>Waiting to sign in</h2>{waiting}<h2>Signed in</h2>'
-            + _sessions_table(outside.sessions(login), "/signins/end", show_login=False))
-
-
 def signins_page(request: Request) -> HTMLResponse:
-    """An account's own sign-ins from outside: allow or deny them, end them."""
+    """An account's own browsers out there: let one in, end them."""
     login, role = who(request)
     if role is None:
         return denied(login)
@@ -64,22 +47,28 @@ def signins_page(request: Request) -> HTMLResponse:
         return refused("Your account may not sign in from outside - an owner allows it under Admin.", login)
     n = outside.node()
     url = f"https://{n.name}" if n.name else f"https://{config.outside_host()}.<tailnet>.ts.net"
+    enter = f"""<form method="post" action="/signins/allow" class="card narrow stack"><h2 class="first">Let a browser in</h2>
+<p>Open <span class="mono">{esc(url)}</span> on the other computer and type the code it shows.</p>
+<label>Code<input name="code" required maxlength="20" autocomplete="off" autocapitalize="characters"
+ spellcheck="false" class="mono" placeholder="XXXX-XXXX"></label>
+<p class="muted small">Only a code you see on a screen in front of you - never one that somebody sends or tells you:
+whoever shows it gets in as you.</p>
+<div class="actions"><button>Let it in</button></div></form>"""
     state = "" if n.on else (
         '<div class="flash flash-error">Files from outside is switched off - an owner switches it on '
         'under Admin.</div>')
     body = ('<div class="tablehead"><h1>Sign-ins from outside</h1><div class="actions">'
             '<a class="btn-ghost" href="/files">Back to files</a></div></div>' + state
-            + live(_signins_lists(login))
-            + f'<p class="hint">A computer elsewhere opens {esc(url)}, names your account and '
-            'shows a code. Allow it here only if it is the code '
-            'on your own screen - only you see requests to be you. That browser then uses Files as you, '
-            f'with your role, until it closes, {outside.SESSION_HOURS} h at the latest, or you end it here.</p>')
-    return page("Sign-ins from outside", body, login, here="/files", banner=False,
-                flash=request.query_params.get("msg", ""))
+            + (enter if n.on else "") + "<h2>Signed in</h2>"
+            + live(_sessions_table(outside.sessions(login), "/signins/end", show_login=False))
+            + '<p class="hint">Such a browser uses Files as you, with your role, until it closes, '
+            f'{outside.SESSION_HOURS} h at the latest, or you end it here.</p>')
+    return page("Sign-ins from outside", body, login, here="/files",
+                flash=flash_of(request))
 
 
 async def _signin_action(request: Request) -> tuple[str | None, object, HTMLResponse | None]:
-    """Any account answers its own requests - from our own page."""
+    """Any account decides about its own browsers - from our own page."""
     login, role = who(request)
     if role is None:
         return login, None, denied(login)
@@ -88,14 +77,14 @@ async def _signin_action(request: Request) -> tuple[str | None, object, HTMLResp
     return login, await request.form(), None
 
 
-async def signins_answer(request: Request):
+async def signins_allow(request: Request):
     login, form, bad = await _signin_action(request)
+    bad = bad or await confirmed(request)
     if bad:
         return bad
-    allow = request.url.path.endswith("/allow")
-    ok = await run_in_threadpool(outside.answer, str(form.get("id", "")), allow, login)
-    msg = ("Allowed - that browser is in now." if allow else "Denied.") if ok else "That request is gone."
-    return back("/signins", msg)
+    ok = await run_in_threadpool(outside.allow, str(form.get("code", "")), login)
+    return back("/signins", "The browser with that code is in within seconds and then listed here. If not, the code was "
+                "mistyped - type it again." if ok else "Not allowed: that is no code. It looks like ABCD-EFGH.")
 
 
 async def signins_end(request: Request):
@@ -149,16 +138,15 @@ ephemeral, tag <span class="mono">tag:funnel</span>. Paste it here; it is used o
                               f'<span class="mono">{esc(config.outside_host())}</span>') + '</p>'
             + setup + '<h2>Signed in from outside</h2>'
             + live(_sessions_table(outside.sessions(), "/outside/end", show_login=True))
-            + f'<p class="hint">A computer elsewhere opens {esc(url or config.outside_host())}, names an '
-            'account and shows a code. Who may: the accounts ticked under Admin. The request '
-            'turns up for that account alone (Sign-ins, and on every page); once allowed, the browser uses '
-            f'Files - nothing else of Hutkeeper - as that account, with its role, until it closes, '
-            f'{outside.SESSION_HOURS} h at the latest, or it is ended here or there. Untick an account and its '
+            + f'<p class="hint">A computer elsewhere opens {esc(url or config.outside_host())} and shows a code. '
+            'Who may use it: the accounts ticked under Admin. One of them types the code under Account → Files from '
+            'outside, and the browser uses Files - nothing else of Hutkeeper - as that account, with its role, until '
+            f'it closes, {outside.SESSION_HOURS} h at the latest, or it is ended here or there. Untick an account and its '
             'sessions end. The node runs without root (hutkeeper-funnel.service), the pages in '
             f'a process of their own (hutkeeper-outside.service, port {config.outside_port()}). Switch off when '
             'nobody needs it.</p>')
-    return page("Files from outside", body, login, here="/admin", banner=False,
-                flash=request.query_params.get("msg", ""))
+    return page("Files from outside", body, login, here="/admin",
+                flash=flash_of(request))
 
 
 async def outside_switch(request: Request):
