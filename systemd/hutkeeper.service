@@ -1,13 +1,14 @@
 # Hutkeeper on this machine - user unit, installed by install.sh (a copy, never the repo).
-# Listens on 127.0.0.1 only; `tailscale serve` puts it on the tailnet.
+# Listens on 127.0.0.1 only; HTTPS goes in front of it (README, "The way in").
 [Unit]
 Description=Hutkeeper - the Claude Code workplace on this machine
 Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=%h/.local/lib/hutkeeper/venv/bin/uvicorn hutkeeper.web:app --host 127.0.0.1 --port 8790 --no-access-log
+ExecStart=%h/.local/lib/hutkeeper/venv/bin/uvicorn hutkeeper.web:app --host 127.0.0.1 --port ${HUTKEEPER_PORT} --no-access-log
 WorkingDirectory=%h
+Environment=HUTKEEPER_PORT=8790
 EnvironmentFile=-%h/.config/hutkeeper/config.env
 # git, tmux, claude and gh - the same tools as in a login shell
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin

@@ -41,6 +41,29 @@ jobs:
         run: |
           uv run --no-sync python -c "import hutkeeper.web as w; assert (w.STATIC_DIR / 'ui/tokens.css').is_file(); print('static files in the package')"
 
+  install:
+    name: Install on a fresh machine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: What the README asks for
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq python3-venv tmux git poppler-utils
+          sudo loginctl enable-linger "$USER"
+          git config --global user.name CI && git config --global user.email ci@example.com
+
+      - name: Shell scripts
+        run: shellcheck install.sh uninstall.sh bin/* tests/install-test.sh
+
+      - name: Install, use, update, uninstall
+        run: |
+          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+          tests/install-test.sh
+
   secrets:
     name: Secret scan
     runs-on: ubuntu-latest

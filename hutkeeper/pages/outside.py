@@ -155,7 +155,7 @@ ephemeral, tag <span class="mono">tag:funnel</span>. Paste it here; it is used o
             f'Files - nothing else of Hutkeeper - as that account, with its role, until it closes, '
             f'{outside.SESSION_HOURS} h at the latest, or it is ended here or there. Untick an account and its '
             'sessions end. The node runs without root (hutkeeper-funnel.service), the pages in '
-            f'a process of their own (hutkeeper-outside.service, port {outside.PORT}). Switch off when '
+            f'a process of their own (hutkeeper-outside.service, port {config.outside_port()}). Switch off when '
             'nobody needs it.</p>')
     return page("Files from outside", body, login, here="/admin", banner=False,
                 flash=request.query_params.get("msg", ""))

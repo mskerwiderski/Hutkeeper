@@ -9,9 +9,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, auth, config
-
-DEFAULT_URL = "http://localhost:8790"
+from . import __version__, auth, config, doctor
 
 
 def load_env() -> None:
@@ -27,7 +25,7 @@ def load_env() -> None:
 
 
 def _address() -> str:
-    return config.url() or DEFAULT_URL
+    return config.url() or f"http://localhost:{config.port()}"
 
 
 def _where() -> None:
@@ -63,16 +61,18 @@ def accounts() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="hutkeeper", description="Hutkeeper's accounts, from the terminal.")
+    parser = argparse.ArgumentParser(prog="hutkeeper", description="Hutkeeper from the terminal.")
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("doctor", help="is everything there, and does the address work?")
     sub.add_parser("setup-code", help="the code for the setup page of a new Hutkeeper")
     sub.add_parser("accounts", help="who has an account")
     sub.add_parser("reset-access", help="a new one-time link for somebody locked out").add_argument("name")
     args = parser.parse_args(argv)
     load_env()
-    return {"setup-code": setup_code, "accounts": accounts}[args.cmd]() if args.cmd != "reset-access" \
-        else reset_access(args.name)
+    if args.cmd == "reset-access":
+        return reset_access(args.name)
+    return {"doctor": doctor.run, "setup-code": setup_code, "accounts": accounts}[args.cmd]()
 
 
 if __name__ == "__main__":

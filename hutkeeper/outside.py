@@ -33,7 +33,6 @@ from pathlib import Path
 
 from . import config, projects
 
-PORT = 8791                   # the outside process, on 127.0.0.1 only
 SESSION_HOURS = 12
 REQUEST_MINUTES = 5
 MAX_WAITING = 5               # sign-in requests at once; more are refused
@@ -280,5 +279,5 @@ def connect(key: str) -> tuple[bool, str]:
 
 
 def funnel_on() -> tuple[bool, str]:
-    ok, out = _ts("funnel", "--bg", f"http://127.0.0.1:{PORT}", timeout=60)
+    ok, out = _ts("funnel", "--bg", f"http://127.0.0.1:{config.outside_port()}", timeout=60)
     return (True, f"{config.outside_host()} is on the internet through Funnel.") if ok else (False, f"Funnel failed: {out}")

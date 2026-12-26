@@ -18,6 +18,21 @@ def url() -> str:
     return os.environ.get("HUTKEEPER_URL", "").strip().rstrip("/")
 
 
+def _port(name: str, default: int) -> int:
+    value = os.environ.get(name, "").strip()
+    return int(value) if value.isdigit() else default
+
+
+def port() -> int:
+    """Where Hutkeeper listens, on 127.0.0.1 only (hutkeeper.service)."""
+    return _port("HUTKEEPER_PORT", 8790)
+
+
+def outside_port() -> int:
+    """... and the process for Files from outside (hutkeeper-outside.service)."""
+    return _port("HUTKEEPER_OUTSIDE_PORT", 8791)
+
+
 def status_file() -> Path:
     """What needs attention, for a monitoring of your own (projects.write_health)."""
     return Path(os.environ.get("HUTKEEPER_STATUS_FILE") or

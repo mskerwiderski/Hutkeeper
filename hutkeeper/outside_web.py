@@ -9,7 +9,7 @@ session nothing answers but the sign-in and the styles. A session counts only
 while its account may still sign in from outside (Admin); else it ends there.
 Every answer forbids being framed by another page.
 
-Listens on 127.0.0.1:8791 only (hutkeeper-outside.service); the node
+Listens on 127.0.0.1 only (hutkeeper-outside.service); the node
 (config.outside_host) funnels to it.
 """
 

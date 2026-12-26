@@ -7,8 +7,9 @@ Description=Hutkeeper - Files from outside (the pages Funnel reaches)
 After=network-online.target
 
 [Service]
-ExecStart=%h/.local/lib/hutkeeper/venv/bin/uvicorn hutkeeper.outside_web:app --host 127.0.0.1 --port 8791
+ExecStart=%h/.local/lib/hutkeeper/venv/bin/uvicorn hutkeeper.outside_web:app --host 127.0.0.1 --port ${HUTKEEPER_OUTSIDE_PORT}
 WorkingDirectory=%h
+Environment=HUTKEEPER_OUTSIDE_PORT=8791
 EnvironmentFile=-%h/.config/hutkeeper/config.env
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Restart=on-failure
