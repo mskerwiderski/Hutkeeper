@@ -159,6 +159,8 @@
   });
 
   // --- soft navigation -------------------------------------------------------------
+  const assets = d => [...d.querySelectorAll('head script[src], head link[rel=stylesheet]')]
+    .map(e => e.getAttribute('src') || e.getAttribute('href')).join();
   let seq = 0;
   async function go(url, {method = 'GET', body = null, push = true, submitter = null} = {}) {
     const why = hold && hold();
@@ -189,6 +191,8 @@
     const doc = new DOMParser().parseFromString(html, 'text/html');
     // an action that answers with a page (refused, confirm it is you) has no address to come back to
     const to = new URL(method === 'GET' || r.redirected ? r.url : location.href);
+    // Hutkeeper was updated since this page was loaded: old script and styles do not fit the new page
+    if ((method === 'GET' || r.redirected) && assets(doc) !== assets(document)) { location.href = r.url; return; }
     const same = to.pathname === location.pathname;
     to.searchParams.delete('msg');
     const swap = () => {

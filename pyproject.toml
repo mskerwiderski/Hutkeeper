@@ -1,6 +1,6 @@
 [project]
 name = "hutkeeper"
-version = "0.7.0"
+version = "0.7.1"
 description = "Looks after a Linux machine that runs Claude Code: projects, Remote Control, sessions, plugins, files"
 license = "MIT"
 requires-python = ">=3.12"
