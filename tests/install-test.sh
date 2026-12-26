@@ -41,28 +41,28 @@ web -o /dev/null -d "password=correct horse" -d "again=correct horse" "$link"
 web "$base/" | grep -q 'New project' || fail "not signed in"
 [ "$(curl -s -o /dev/null -w '%{http_code}' "$base/files")" = 303 ] || fail "open without signing in"
 
-step "A project with Remote Control"
-web -o /dev/null -d "name=demo" -d "kind=empty" "$base/new"
-[ -d ~/Projects/demo/.git ] || fail "no project"
-echo "{\"hasCompletedOnboarding\": true, \"projects\": {\"$HOME/Projects/demo\": {\"hasTrustDialogAccepted\": true}}}" > ~/.claude.json
-web -o /dev/null -d "action=on" "$base/project/demo/rc"
-systemctl --user is-active hutkeeper-rc@demo || fail "Remote Control does not run"
+step "A project with Remote Control (a dot in its name: tmux reads it as a pane)"
+web -o /dev/null -d "name=demo.app" -d "kind=empty" "$base/new"
+[ -d ~/Projects/demo.app/.git ] || fail "no project"
+echo "{\"hasCompletedOnboarding\": true, \"projects\": {\"$HOME/Projects/demo.app\": {\"hasTrustDialogAccepted\": true}}}" > ~/.claude.json
+web -o /dev/null -d "action=on" "$base/project/demo.app/rc"
+systemctl --user is-active hutkeeper-rc@demo.app || fail "Remote Control does not run"
 sleep 1
 web "$base/" | grep -q 'Ready' || fail "the page does not see it"
-pid=$(tmux -L rc-demo display -p '#{pid}')
-[ "$(readlink "/proc/$(tmux -L rc-demo display -p '#{pane_pid}')/cwd")" = "$HOME/Projects/demo" ] || fail "wrong folder"
+pid=$(tmux -L rc-demo.app display -p '#{pid}')
+[ "$(readlink "/proc/$(tmux -L rc-demo.app display -p '#{pane_pid}')/cwd")" = "$HOME/Projects/demo.app" ] || fail "wrong folder"
 
 step "Update: the session goes on, accounts and settings stay"
 ./install.sh > update.log
-[ "$(tmux -L rc-demo display -p '#{pid}')" = "$pid" ] || fail "the update ended the session"
+[ "$(tmux -L rc-demo.app display -p '#{pid}')" = "$pid" ] || fail "the update ended the session"
 ! grep -q '^Code' update.log || fail "a setup code although there is an account"
 web "$base/account" | grep -q anna || fail "signed out by the update"
 
 step "Uninstall"
 ./uninstall.sh --yes
 [ -s ~/claude-signed-off ] || fail "Claude was killed instead of stopped"
-! tmux -L rc-demo has-session 2>/dev/null || fail "tmux still runs"
+! tmux -L rc-demo.app has-session 2>/dev/null || fail "tmux still runs"
 [ -z "$(systemctl --user list-units --all --plain --no-legend 'hutkeeper*')" ] || fail "units left"
 [ -z "$(find ~/.config/systemd/user ~/.local/bin ~/.local/lib -name '*hutkeeper*')" ] || fail "files left"
-for kept in ~/Projects/demo/.git ~/.config/hutkeeper/accounts.db; do [ -e "$kept" ] || fail "$kept is gone"; done
+for kept in ~/Projects/demo.app/.git ~/.config/hutkeeper/accounts.db; do [ -e "$kept" ] || fail "$kept is gone"; done
 step "All good"

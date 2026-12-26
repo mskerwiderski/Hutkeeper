@@ -265,14 +265,16 @@ def sessions(name: str) -> list[Session]:
     """Claude sessions running in ~/Projects/<name> under Remote Control.
     Others there (a terminal over ssh) are none of Hutkeeper's business."""
     path, out, titles = str(root() / name), [], None
+    shown = name.replace(".", "_")  # tmux allows no "." in a session's name, and as a target (-t)
+    # it means a pane: so nothing here names one - each session has a server (-L) of its own
     for d in _running():
         if d.get("cwd") != path:
             continue
         sid, pane = str(d.get("sessionId", "")), str(d.get("tmux", ""))
-        if not SESSION_ID_RE.match(sid) or not pane.startswith((f"rc-{name}:", f"rs-{name}:")):
+        if not SESSION_ID_RE.match(sid) or not pane.startswith((f"rc-{shown}:", f"rs-{shown}:")):
             continue
         resumed = pane.startswith("rs-")
-        screen = run(["tmux", "-L", f"rs-{sid}", "capture-pane", "-p", "-t", f"rs-{name}"]) if resumed else ""
+        screen = run(["tmux", "-L", f"rs-{sid}", "capture-pane", "-p"]) if resumed else ""
         if titles is None:
             titles = session_titles(name)  # as the app names it (sync_sessions asks)
         out.append(Session(sid, titles.get(sid) or str(d.get("name", "")), str(d.get("status", "")), resumed,
@@ -364,7 +366,7 @@ def disconnected_servers() -> list[tuple[str, str]]:
     out = []
     for name in project_names():
         if run(["systemctl", "--user", "is-active", f"hutkeeper-rc@{name}.service"]).strip() == "active":
-            state = parse_pane(run(["tmux", "-L", f"rc-{name}", "capture-pane", "-p", "-t", f"rc-{name}"]))[0]
+            state = parse_pane(run(["tmux", "-L", f"rc-{name}", "capture-pane", "-p"]))[0]
             if state in DOWN:
                 out.append((name, state))
     return out
@@ -464,19 +466,19 @@ def new_in_app(name: str, s: Session) -> tuple[bool, str]:
     """/remote-control in a resumed session's terminal, as Claude asks for: it goes on in a
     new session of the app. Only at an empty prompt - else it would end up in what
     stands there."""
-    sock, pane = f"rs-{s.id}", f"rs-{name}"
+    sock = f"rs-{s.id}"
     prompt = [ln[1:].strip() for ln in s.pane.splitlines() if ln.startswith("\u276f")]
     if s.status == "busy" or not prompt or prompt[-1]:
         return False, "busy or something typed in its terminal - try again later"
-    ok, out = act(["tmux", "-L", sock, "send-keys", "-t", pane, "-l", "/remote-control"])
+    ok, out = act(["tmux", "-L", sock, "send-keys", "-l", "/remote-control"])
     if ok:
         time.sleep(1)  # the menu of commands opens first
-        ok, out = act(["tmux", "-L", sock, "send-keys", "-t", pane, "Enter"])
+        ok, out = act(["tmux", "-L", sock, "send-keys", "Enter"])
     if not ok:
         return False, out
     for _ in range(20):
         time.sleep(1)
-        screen = run(["tmux", "-L", sock, "capture-pane", "-p", "-t", pane])
+        screen = run(["tmux", "-L", sock, "capture-pane", "-p"])
         if screen.rfind("remote-control is active") > screen.rfind("Remote Control disconnected"):
             return True, ""
     return False, "Claude did not connect it to a new session in the app"
@@ -523,7 +525,7 @@ def remote_state(name: str, trusted: set[str] | None = None) -> Remote:
         trusted=str(root() / name) in (trusted if trusted is not None else trusted_dirs()),
     )
     if r.active:
-        pane = run(["tmux", "-L", f"rc-{name}", "capture-pane", "-p", "-t", f"rc-{name}"])
+        pane = run(["tmux", "-L", f"rc-{name}", "capture-pane", "-p"])
         r.state, r.used, r.capacity, r.sessions = parse_pane(pane)
         r.started = started_at(unit)
     elif r.enabled:
@@ -605,7 +607,7 @@ def drop_orphans() -> list[str]:
         # Without the folder the unit's own ExecStop cannot run and systemd would end
         # Claude hard - so Ctrl-C from here first, then it signs off
         if run(["tmux", "-L", sock, "list-sessions"]):
-            act(["tmux", "-L", sock, "send-keys", "-t", sock, "C-c"])
+            act(["tmux", "-L", sock, "send-keys", "C-c"])
             for _ in range(30):
                 if not run(["tmux", "-L", sock, "list-sessions"]):
                     break
@@ -828,7 +830,7 @@ def sync_sessions() -> list[str]:
         running: dict[str, set[str]] = {}
         for name in names:
             book, running[name] = led[name], set()
-            pane = run(["tmux", "-L", f"rc-{name}", "capture-pane", "-p", "-t", f"rc-{name}"])
+            pane = run(["tmux", "-L", f"rc-{name}", "capture-pane", "-p"])
             server_online = parse_pane(pane)[0] not in _UNSETTLED
             for s in sessions(name):
                 e = book.setdefault(s.id, {"state": "active"})

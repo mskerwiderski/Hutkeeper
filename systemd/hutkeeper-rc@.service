@@ -16,7 +16,7 @@ EnvironmentFile=-%h/.config/hutkeeper/claude.env
 ExecStart=/bin/sh -c 'cd "$${HUTKEEPER_ROOT:-$$HOME/Projects}/%i" && exec tmux -L rc-%i new-session -d -s rc-%i "claude remote-control --name %i --no-create-session-in-dir"'
 # Stop with Ctrl-C and wait: killed hard, Claude does not sign off and the
 # folder stays "already served" for a few minutes.
-ExecStop=/bin/sh -c 'tmux -L rc-%i send-keys -t rc-%i C-c; while tmux -L rc-%i has-session 2>/dev/null; do sleep 1; done'
+ExecStop=/bin/sh -c 'tmux -L rc-%i send-keys C-c; while tmux -L rc-%i has-session 2>/dev/null; do sleep 1; done'
 # Claude archives its sessions in the app as it signs off - note that it was
 # this machine, not you (hutkeeper-stopped)
 ExecStopPost=-%h/.local/lib/hutkeeper/hutkeeper-stopped %i

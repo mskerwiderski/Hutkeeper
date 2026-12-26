@@ -2,6 +2,7 @@ import json
 import os
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 from hutkeeper import config, projects
@@ -226,3 +227,19 @@ def test_unconnected_is_shown():
     assert "1 not connected" in overview.sessions_cell(p)
     assert "A: post" in overview.health_notice([p], False)
     assert overview.health_notice([SimpleNamespace(name="B", remote=projects.Remote())], False) == ""
+
+
+def test_a_project_with_a_dot(tmp_path, monkeypatch):
+    """tmux turns "." into "_" in a session's name and reads it as a pane in a target: Claude
+    was not found, and killed instead of stopped (26 December 2026)."""
+    monkeypatch.setattr(projects.Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HUTKEEPER_ROOT", str(tmp_path / "Projects"))
+    (tmp_path / "Projects/my.app").mkdir(parents=True)
+    asked = []
+    monkeypatch.setattr(projects, "run", lambda cmd, **kw: (asked.append(cmd), "")[1])
+    _session_file(tmp_path, os.getpid(), "rs-my_app:@0.%0", cwd=str(tmp_path / "Projects/my.app"))
+    assert [s.id for s in projects.sessions("my.app")] == [SID]
+    root = Path(projects.__file__).parent.parent
+    files = [root / "bin/hutkeeper-resume", root / "systemd/hutkeeper-rc@.service"]
+    assert not any("-t rc-" in f.read_text() or '-t "rs-' in f.read_text() for f in files)
+    assert not any("-t" in cmd for cmd in asked if cmd[0] == "tmux")

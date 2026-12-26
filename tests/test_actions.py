@@ -378,7 +378,7 @@ def test_reconnect_starts_a_new_app_session_when_the_old_one_is_refused(env, mon
     _lost(home, monkeypatch, calls, LOST + PROMPT)
     ok, msg = projects.reconnect()
     assert ok and msg.startswith("Reconnected: A")
-    keys = ["tmux", "-L", f"rs-{SID1}", "send-keys", "-t", "rs-A"]
+    keys = ["tmux", "-L", f"rs-{SID1}", "send-keys"]
     assert calls == [[*keys, "-l", "/remote-control"], [*keys, "Enter"]]
 
 

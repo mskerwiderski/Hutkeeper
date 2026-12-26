@@ -18,7 +18,7 @@ start)
         -c "${HUTKEEPER_ROOT:-$HOME/Projects}/$p" "claude --resume $id --remote-control"
     ;;
 stop)
-    tm send-keys -t "rs-$p" C-c C-c 2>/dev/null || exit 0
+    tm send-keys C-c C-c 2>/dev/null || exit 0
     while tm has-session 2>/dev/null; do sleep 1; done
     ;;
 *) exit 2 ;;
