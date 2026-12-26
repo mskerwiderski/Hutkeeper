@@ -135,7 +135,7 @@ async def setup(request: Request) -> Response:
 MAY = {"owner": "You are an <b>owner</b>: you may do everything, also decide who else gets in.",
        "operate": "You may <b>operate</b> Hutkeeper: everything except Admin. Through Claude that is as much as a "
                   "shell on this machine.",
-       "view": "You may <b>view</b>: look at everything, change nothing."}
+       "view": "You may <b>view</b>: look at projects, plugins and shared files, change nothing."}
 
 
 def _gone() -> HTMLResponse:

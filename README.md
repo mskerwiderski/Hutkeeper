@@ -13,26 +13,55 @@ everything around it:
 - **Files**: one shared folder per project, for what Claude makes for you and
   what you give Claude.
 - **Plugins**, Claude's login, time zone, and warnings before something breaks.
+- **Accounts** of its own, with passkeys, for you and whoever you let in.
 
-> **Not ready yet.** An installation guide and a security review come before 1.0.
+![The projects of a machine, three of them with Remote Control](docs/projects.png)
+
+<img src="docs/phone.png" width="280" alt="The same on a phone"> <img src="docs/files.png" width="560" alt="The shared files of a project">
+
+> **Not ready yet.** A security review and some weeks of daily use come before 1.0.
 
 Not affiliated with or endorsed by Anthropic. "Claude" is a trademark of
 Anthropic. A private project: no promise of support.
 
-## What it needs
+## Before you start
 
-Linux with systemd (Debian, Ubuntu, Raspberry Pi OS; amd64 or arm64), Python
-3.12, Claude Code with Remote Control, `tmux`, `git`; optional the GitHub CLI
-`gh` and `poppler-utils` (PDF preview). No Docker: Hutkeeper steers your
-user's systemd, tmux and Claude.
+- Whoever may operate Hutkeeper can do through Claude what your Linux user can
+  do. Only let in people you would give a shell. More: [SECURITY.md](SECURITY.md).
+- It reads Claude Code's terminal and uses functions of it that are not
+  documented. An update of Claude Code can break parts of it.
 
-## The way in
+## Install
 
-Hutkeeper listens on `127.0.0.1:8790` only. Pick one way to reach it and set
-the address as `HUTKEEPER_URL` in `~/.config/hutkeeper/config.env`:
+You need Linux with systemd and Python 3.12 or newer (Debian 13, Ubuntu 24.04,
+a current Raspberry Pi OS), amd64 or arm64, and a claude.ai subscription:
+[Remote Control](https://code.claude.com/docs/en/remote-control) does not work
+with an API key. No Docker: Hutkeeper steers your user's systemd, tmux and Claude.
 
-- **Tailscale** (recommended: not on the internet at all):
-  `tailscale serve --bg --https=443 http://127.0.0.1:8790`
+**1. The machine.** As the user Claude works as; `gh` (GitHub repositories) and
+`poppler-utils` (PDF previews) are optional:
+
+```
+sudo apt install python3-venv tmux git gh poppler-utils
+sudo loginctl enable-linger $USER     # keeps it running when you are logged out
+```
+
+**2. Claude Code**, [installed](https://code.claude.com/docs/en/setup) and signed in:
+
+```
+curl -fsSL https://claude.ai/install.sh | bash
+claude auth login
+```
+
+**3. The way in.** Hutkeeper listens on `127.0.0.1:8790` only. Pick one:
+
+- **Tailscale** (recommended: not on the internet at all). The command prints
+  the address:
+
+  ```
+  sudo tailscale serve --bg --https=443 http://127.0.0.1:8790
+  ```
+
 - **A reverse proxy** on the same machine that has a certificate and passes on
   `Host`, `X-Forwarded-For` and `X-Forwarded-Proto`. Caddy does by itself:
 
@@ -43,18 +72,41 @@ the address as `HUTKEEPER_URL` in `~/.config/hutkeeper/config.env`:
   ```
 
 - **An SSH tunnel**, nothing to set up: `ssh -L 8790:127.0.0.1:8790 machine`,
-  then <http://localhost:8790>. A passkey made there works only there.
+  then <http://localhost:8790>. Leave out `--url` below.
+
+**4. Hutkeeper**, with the address of step 3:
+
+```
+git clone https://github.com/mskerwiderski/Hutkeeper.git
+cd Hutkeeper
+./install.sh --url https://hut.example.com
+```
+
+It installs a copy into `~/.local/lib/hutkeeper`, without sudo, and starts it.
+Then it checks everything above and says what is missing and how to fix it
+(again any time: `hutkeeper doctor`), and prints a **setup code**.
+
+With `--claude-md` it also tells Claude about the shared folder
+(`~/.claude/CLAUDE.md`), so that Claude puts files there and sends you the link.
+
+**5. Your account.** Open the address, enter the code, choose a passkey or a
+password. **New project** then takes you through the first one; once its Remote
+Control runs, it is in the Claude app.
+
+### Update and remove
+
+```
+git pull && ./install.sh     # running sessions go on
+./uninstall.sh               # projects, files, settings and accounts stay
+```
 
 ## Accounts
-
-`install.sh` ends with a code: open `/setup`, enter it, and you are the owner.
-A new code: `hutkeeper setup-code`.
 
 | Role | may |
 |---|---|
 | `owner` | everything, also Admin: accounts, Claude's login, Files from outside |
 | `operate` | everything except Admin - as much as a shell on the machine |
-| `view` | look, change nothing |
+| `view` | look at projects, plugins and shared files, change nothing |
 
 - An owner creates an account under Admin and passes on its link (once, 48
   hours). There is no sign-up and no mail.
@@ -64,35 +116,42 @@ A new code: `hutkeeper setup-code`.
   last use.
 - Whatever decides who gets in asks for the passkey or password again when the
   last time was more than 10 minutes ago.
-- **Locked out?** `hutkeeper reset-access <name>` in the terminal takes away the
-  account's passkeys, password and sessions and prints a new link.
-  `hutkeeper accounts` lists the names.
+- Passkeys belong to the host name: after a new address each account needs a new
+  one (sign in with the password, or `reset-access`).
 
-Accounts live in `~/.config/hutkeeper/accounts.db`: passwords as scrypt hashes,
-passkeys as public keys, tokens only as hashes. Passkeys belong to the host
-name: after a new address each account needs a new one (sign in with the
-password, or `reset-access`).
+In the terminal of the machine:
 
-## Good to know
+| Command | does |
+|---|---|
+| `hutkeeper doctor` | checks what Hutkeeper needs and whether the address works |
+| `hutkeeper setup-code` | a new code, while nobody has an account yet |
+| `hutkeeper accounts` | who has an account |
+| `hutkeeper reset-access <name>` | **locked out?** Takes away the account's passkeys, password and sessions, prints a new link |
 
-- Whoever may operate Hutkeeper can do through Claude what your Linux user can
-  do. Only let in people you would give a shell.
-- Never bind it to another address than `127.0.0.1`: without HTTPS in front
-  anybody on the way can read along.
-- It reads Claude Code's terminal and uses functions of it that are not
-  documented. An update of Claude Code can break parts of it.
-- Nothing is deleted for good except by "Empty trash".
+## Where things are
+
+| | |
+|---|---|
+| `~/Projects`, `~/Files` | projects and shared files (`HUTKEEPER_ROOT`, `HUTKEEPER_FILES`) |
+| `~/.config/hutkeeper/config.env` | settings, each explained; then `systemctl --user restart hutkeeper` |
+| `~/.config/hutkeeper/accounts.db` | accounts: passwords and tokens only as hashes |
+| `~/.local/state/hutkeeper/status.json` | what needs attention, for a monitoring of your own |
+| `journalctl --user -u hutkeeper` | its log |
+
+Deleted projects, files and sessions go to a trash; only "Empty trash" is for
+good.
 
 ## Develop
 
 ```
-uv venv .venv && uv pip install -e '.[dev]'
+uv sync --extra dev
 .venv/bin/python -m pytest -q
 ```
 
 `hutkeeper/pages/` holds the pages, one module per tab; the modules beside it
 do the work and know nothing of HTML. No framework, no build step: every page
-works without JavaScript, `static/app.js` only makes it smoother.
+works without JavaScript, `static/app.js` only makes it smoother. CI also goes
+the whole way of this README on a fresh machine (`tests/install-test.sh`).
 
 ## License
 

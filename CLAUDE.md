@@ -25,5 +25,7 @@ Web page that looks after a Linux machine running Claude Code. What it does:
   `confirm()`; a box that updates itself is `live_box(…)` with its own id.
 - `static/ui/` is a copy of a design system: never edit it here, app styles go
   in `static/app.css`.
+- What `install.sh` or a unit needs is checked in `doctor.py`, too, and
+  `tests/install-test.sh` goes the whole way of the README in CI.
 - Claude Code internals (`cloud.py`, terminal texts in `projects.py`) can change
   with any update: an unclear answer must never lead to a decision.
