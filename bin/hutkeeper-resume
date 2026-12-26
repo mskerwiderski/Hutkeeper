@@ -1,0 +1,25 @@
+#!/bin/sh
+# Resume a Claude session with Remote Control, in its own tmux server - for
+# hutkeeper-resume@.service, instance <project>:<session id>:
+#   hutkeeper-resume start|stop <project>:<session id>
+# A restart of hutkeeper-rc@<project> ends the sessions it runs; Hutkeeper then
+# starts one of these per session - and after an outage or a reboot one per
+# session still active in the app. It joins its same session in the app, which
+# Hutkeeper names in the transcript first (projects.point). Stop is Ctrl-C
+# twice - never killed hard.
+set -eu
+what=$1 p=${2%%:*} id=${2#*:}
+case "$p" in "" | .* | */*) exit 2 ;; esac
+case "$id" in "" | *[!0-9a-f-]*) exit 2 ;; esac
+tm() { tmux -L "rs-$id" "$@"; }
+case "$what" in
+start)
+    exec tmux -L "rs-$id" new-session -d -s "rs-$p" -x 120 -y 40 \
+        -c "${HUTKEEPER_ROOT:-$HOME/Projects}/$p" "claude --resume $id --remote-control"
+    ;;
+stop)
+    tm send-keys -t "rs-$p" C-c C-c 2>/dev/null || exit 0
+    while tm has-session 2>/dev/null; do sleep 1; done
+    ;;
+*) exit 2 ;;
+esac

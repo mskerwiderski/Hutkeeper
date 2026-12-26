@@ -1,0 +1,316 @@
+"""The frame every page shares: head, navigation, formatting, who asks and what is refused."""
+
+import contextvars
+import hashlib
+import html as html_lib
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import quote, urlparse
+
+from starlette.exceptions import HTTPException
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, RedirectResponse
+
+from .. import __version__, auth, config, outside, projects
+
+APP_NAME = "Hutkeeper"
+
+STATIC_DIR = Path(__file__).parent.parent / "static"
+
+_asset_cache: dict[str, str] = {}
+
+# a hut: its roof is a prompt, its door the cursor (static/favicon.svg)
+LOGO = """<svg class="brand-logo" viewBox="0 0 64 64" aria-hidden="true">
+<defs><linearGradient id="hdrGrad" gradientUnits="userSpaceOnUse" x1="8" y1="8" x2="56" y2="56">
+<stop offset="0" stop-color="#4f8cff"/><stop offset="1" stop-color="#7b6cff"/></linearGradient></defs>
+<rect width="64" height="64" rx="15" fill="url(#hdrGrad)"/>
+<path d="M12 36L32 15l20 21" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="26.5" y="35" width="11" height="16" rx="2" fill="#ffd166"/></svg>"""
+
+_ICON_LIST = ('<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor"'
+              ' stroke-width="1.8" stroke-linecap="round"><path d="M8 6h12M8 12h12M8 18h12"/>'
+              '<circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>'
+              '</g></svg>')
+
+_ICON_PLUG = ('<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor"'
+              ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+              '<path d="M9 3v5M15 3v5M6.5 8h11v3a5.5 5.5 0 0 1-11 0z"/><path d="M12 16.5V21"/>'
+              '</g></svg>')
+
+_ICON_KEY = ('<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor"'
+             ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+             '<circle cx="8" cy="14" r="4"/><path d="M11 11l8-8M16 6l2 2M14 8l2 2"/></g></svg>')
+
+_ICON_FOLDER = ('<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor"'
+                ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+                '<path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.2l2 2h8.8A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15'
+                'A1.5 1.5 0 0 1 3 17.5z"/></g></svg>')
+
+_ICON_OUT = ('<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor"'
+             ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+             '<path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M10 16l-4-4 4-4M6 12h10"/></g></svg>')
+
+NAV = (("/", "Projects", _ICON_LIST), ("/plugins", "Plugins", _ICON_PLUG), ("/files", "Files", _ICON_FOLDER))
+
+# Files from outside (outside_web.py): Files and signing out, nothing else
+NAV_OUTSIDE = (("/files", "Files", _ICON_FOLDER), ("/-/signout", "Sign out", _ICON_OUT))
+
+NAV_OWNER = NAV + (("/admin", "Admin", _ICON_KEY),)
+
+# True while a request of the outside process (outside_web.py) is answered:
+# the pages then link only to what that process has.
+OUTSIDE: contextvars.ContextVar[bool] = contextvars.ContextVar("outside", default=False)
+
+
+def esc(s: object) -> str:
+    return html_lib.escape(str(s), quote=True)
+
+
+def asset(rel: str) -> str:
+    """Static path with a content hash as ?v= (cache busting)."""
+    if rel not in _asset_cache:
+        try:
+            v = hashlib.md5((STATIC_DIR / rel).read_bytes()).hexdigest()[:8]
+        except OSError:
+            v = "0"
+        _asset_cache[rel] = f"/static/{rel}?v={v}"
+    return _asset_cache[rel]
+
+
+# html.standalone in the iPhone web app (home screen): no Back, files open on
+# their own there - see _viewer
+STANDALONE_JS = ("<script>if (navigator.standalone || matchMedia('(display-mode: standalone)').matches)"
+                 " document.documentElement.classList.add('standalone');</script>")
+
+
+def jump_list(items: tuple, role: str | None) -> str:
+    """What ⌘K jumps to (static/app.js): the pages, each project and its files."""
+    out = [{"kind": "Page", "label": label, "url": url} for url, label, _ in items]
+    for n in projects.project_names():
+        out.append({"kind": "Project", "label": n, "hint": "sessions" if auth.can_operate(role) else "",
+                    "url": f"/project/{quote(n)}/sessions" if auth.can_operate(role) else "/"})
+        out.append({"kind": "Files", "label": n, "url": file_url(n)})
+    return ('<script type="application/json" id="rc-jump">'
+            + json.dumps(out).replace("<", "\\u003c") + "</script>")
+
+SEARCH_ICON = ('<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" '
+               'stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/>'
+               '<path d="M16 16l4.5 4.5"/></g></svg>')
+
+
+def page(title: str, body: str, login: str | None = None, status: int = 200,
+         here: str = "/", flash: str = "", full: bool = False, banner: bool = True) -> HTMLResponse:
+    """full: as wide as the design goes. banner: a login sees its own sign-ins from
+    outside that wait (not on the page that answers them)."""
+    nav = tabbar = jump = ""
+    if login:
+        role = auth.role_of(login)
+        items = NAV_OUTSIDE if OUTSIDE.get() else NAV_OWNER if role == "owner" else NAV
+        nav = "".join(f'<a class="nav-link{" active" if url == here else ""}" href="{url}">{label}</a>'
+                      for url, label, _ in items) + f'<span class="nav-user">{esc(login)}</span>'
+        tabbar = ('<nav class="tabbar-bottom" aria-label="Main navigation">' + "".join(
+            f'<a class="tab{" active" if url == here else ""}" href="{url}">{icon}<span>{label}</span></a>'
+            for url, label, icon in items) + '</nav>')
+        if role and not OUTSIDE.get():
+            jump = jump_list(items, role)
+            nav = (f'<button type="button" class="jumpbtn" data-palette aria-label="Jump to (⌘K)">'
+                   f'{SEARCH_ICON}<span>Jump to</span><kbd>⌘K</kbd></button>' + nav)
+    if flash:
+        lines = "<br>".join(esc(x) for x in flash.split("\n"))
+        body = f'<div class="flash" data-msg>{lines}</div>' + body
+    if login and banner and not OUTSIDE.get():
+        body = outside_banner(login) + body
+    return HTMLResponse(f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0a0e13" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f3f5f9" media="(prefers-color-scheme: light)">
+<title>{APP_NAME} · {esc(title)}</title>
+<link rel="icon" type="image/svg+xml" href="{asset('favicon.svg')}">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="{APP_NAME}">
+<link rel="apple-touch-icon" href="{asset('apple-touch-icon.png')}">
+<link rel="manifest" href="{asset('site.webmanifest')}">
+{STANDALONE_JS}
+<link rel="stylesheet" href="{asset('ui/tokens.css')}">
+<link rel="stylesheet" href="{asset('ui/components.css')}">
+<link rel="stylesheet" href="{asset('app.css')}">
+<script src="{asset('app.js')}"></script>
+</head>
+<body class="{"full" if full else "wide"}">
+<header><a href="/" class="brand">{LOGO}{APP_NAME}</a><nav>{nav}</nav></header>
+<main>{body}</main>
+{tabbar}{jump}
+<footer>{APP_NAME} v{__version__} · {esc(config.name())}</footer>
+</body>
+</html>""", status_code=status)
+
+
+# --- formatting ---------------------------------------------------------------
+
+def human_size(n: int) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit in ("B", "KB") else f"{n:.1f} {unit}"
+        n /= 1024
+    return ""
+
+
+def ago(when: datetime | None, now: datetime | None = None) -> str:
+    """Relative time - no time zone needed (the machine runs in its own zone)."""
+    if when is None:
+        return "–"
+    now = now or datetime.now(timezone.utc)
+    s = (now - when).total_seconds()
+    if s < 90:
+        return "just now"
+    for div, unit in ((86400 * 30, "mo"), (86400, "d"), (3600, "h"), (60, "min")):
+        if s >= div:
+            return f"{int(s // div)} {unit} ago"
+    return "just now"
+
+
+def mode_options(current: str) -> str:
+    opts = {**projects.MODES, **({} if current in projects.MODES else {current: current})}
+    return "".join(f'<option value="{esc(k)}"{" selected" if k == current else ""}'
+                   f'{"" if k in projects.MODES else " disabled"}>{esc(v)}</option>'
+                   for k, v in opts.items())
+
+
+def machine_mode_text() -> str:
+    m = projects.machine_mode()
+    return (f"This machine's default, for every project without a mode of its own: "
+            f"{esc(projects.MODES.get(m, m))} (~/.claude/settings.json).")
+
+LIVE_EVERY = 15  # seconds; a page takes about 1 s on this machine
+
+LIVE_SCRIPT = f"<script>RC.live({LIVE_EVERY}000)</script>"
+
+
+def live_box(body: str, box: str = "live") -> str:
+    """Status that refreshes itself (RC.live in static/app.js): while the tab is visible
+    the page fetches itself again and morphs every such box to match, then fires
+    `live-swap` on document. LIVE_SCRIPT starts it, once per page."""
+    return f'<div id="{box}" data-live>{body}</div>'
+
+
+def live(body: str) -> str:
+    """One live box and its script. The flash message stays outside."""
+    return live_box(body) + LIVE_SCRIPT
+
+
+# --- who, and from where ------------------------------------------------------
+
+def who(request: Request) -> tuple[str | None, str | None]:
+    """In the tailnet the login comes from `tailscale serve`; in the outside
+    process only from the sign-in (outside_web.Gate), never from a header."""
+    if "hutkeeper.outside" in request.scope:
+        login = request.scope.get("hutkeeper.login")
+    else:
+        login = request.headers.get(auth.LOGIN_HEADER)
+    return login, auth.role_of(login)
+
+
+def same_origin(request: Request) -> bool:
+    """`tailscale serve` adds the login to every request - also one another
+    web page makes the browser send. So actions only come from our own pages."""
+    origin = request.headers.get("origin")
+    if origin:
+        return urlparse(origin).netloc == request.headers.get("host", "")
+    return request.headers.get("sec-fetch-site") == "same-origin"
+
+
+def back(url: str, msg: str) -> RedirectResponse:
+    return RedirectResponse(f"{url}?msg={quote(msg)}", status_code=303)
+
+
+def denied(login: str | None) -> HTMLResponse:
+    who_ = (f"You are signed in to the tailnet as <b>{esc(login)}</b>, which has no access."
+            " The owner can add this login under Admin."
+            if login else
+            "No tailnet user came with this request - Hutkeeper is reached through"
+            " <span class='mono'>tailscale serve</span> from a device signed in to the tailnet.")
+    return page("No access", f'<div class="card narrow"><h1>No access</h1><p>{who_}</p></div>',
+                status=403)
+
+
+def refused(text: str, login: str | None = None) -> HTMLResponse:
+    return error_page(login, 403, "Refused", text)
+
+
+def error_page(login: str | None, status: int, title: str, text: str) -> HTMLResponse:
+    """With header and tab bar for a login with access: the iPhone web app has
+    no Back, a page without them is a dead end."""
+    home = '<a class="btn-ghost" href="/files">Back to files</a>' if OUTSIDE.get() else (
+        '<a class="btn-ghost" href="/">Back to projects</a>')
+    return page(title, f'<div class="card narrow"><h1>{esc(title)}</h1><p>{esc(text)}</p>'
+                f'<p>{home}</p></div>', login if auth.role_of(login) else None, status)
+
+
+async def http_error(request: Request, exc: HTTPException) -> HTMLResponse:
+    """Starlette's own 404 and 405 - otherwise a bare line of text."""
+    text = "There is no such page." if exc.status_code == 404 else str(exc.detail)
+    return error_page(who(request)[0], exc.status_code, str(exc.detail), text)
+
+
+async def server_error(request: Request, exc: Exception) -> HTMLResponse:
+    """A crash (uvicorn still logs it): a page, not a bare line of text."""
+    return error_page(who(request)[0], 500, "Something went wrong",
+                      "Hutkeeper ran into an error; its log: journalctl --user -u hutkeeper")
+
+
+def guard(request: Request) -> tuple[str | None, HTMLResponse | None]:
+    """For POST actions: an operator, from our own page."""
+    login, role = who(request)
+    if role is None:
+        return login, denied(login)
+    if not auth.can_operate(role):
+        return login, refused("Your login may only look, not change anything.", login)
+    if not same_origin(request):
+        return login, refused("This action did not come from a Hutkeeper page.", login)
+    return login, None
+
+
+def operator_page(request: Request) -> tuple[str | None, HTMLResponse | None]:
+    login, role = who(request)
+    if role is None:
+        return login, denied(login)
+    if not auth.can_operate(role):
+        return login, refused("Your login may only look, not change anything.", login)
+    return login, None
+
+
+# --- files: what you and Claude share ------------------------------------------
+
+def file_url(rel: str) -> str:
+    return "/files/" + quote(rel)
+
+
+def confirm_attr(text: str) -> str:
+    """Asked in a dialog before the form goes (static/app.js)."""
+    return f'data-confirm="{esc(text)}"'
+
+
+# --- files from outside: sign-ins and the node (owner only) ----------------------
+
+def outside_banner(login: str) -> str:
+    ws = outside.waiting(login)
+    if not ws:
+        return ""
+    codes = ", ".join(w.code for w in ws)
+    return (f'<div class="flash">Sign-in from outside waiting - code <b class="mono">{esc(codes)}</b>. '
+            '<a href="/signins">Review</a></div>')
+
+
+def owner_page(request: Request) -> tuple[str | None, HTMLResponse | None]:
+    login, role = who(request)
+    if role is None:
+        return login, denied(login)
+    if role != "owner":
+        return login, refused("Only the owner lets browsers in from outside.", login)
+    return login, None

@@ -1,0 +1,22 @@
+# A Claude session resumed after Remote Control for its project restarted.
+# Instance: <project>:<session id>. Installed by install.sh (a copy), started
+# by Hutkeeper, never enabled: a session ends with Ctrl-C (hutkeeper-resume).
+# It joins its same session in the app (projects.resume, projects.point).
+[Unit]
+Description=Claude session %i, resumed with Remote Control
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=forking
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# HUTKEEPER_ROOT, if the projects are not in ~/Projects
+EnvironmentFile=-%h/.config/hutkeeper/config.env
+# Claude's time zone, set in Hutkeeper (Admin); missing file = the machine's zone
+EnvironmentFile=-%h/.config/hutkeeper/claude.env
+ExecStart=%h/.local/lib/hutkeeper/hutkeeper-resume start %i
+ExecStop=%h/.local/lib/hutkeeper/hutkeeper-resume stop %i
+# Claude archives the session in the app as it signs off: note that it was
+# this machine, not you
+ExecStopPost=-%h/.local/lib/hutkeeper/hutkeeper-stopped %i
+TimeoutStopSec=60

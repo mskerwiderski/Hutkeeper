@@ -1,0 +1,36 @@
+[project]
+name = "hutkeeper"
+version = "0.1.0"
+description = "Looks after a Linux machine that runs Claude Code: projects, Remote Control, sessions, plugins, files"
+license = "MIT"
+requires-python = ">=3.12"
+readme = "README.md"
+dependencies = [
+    # Upper bounds are deliberate: install.sh installs whatever is newest
+    # within them, and a major release may break the app.
+    "starlette>=0.40,<1",
+    "uvicorn>=0.32,<1",
+    "python-multipart>=0.0.9,<1",
+    # encrypted ZIPs (AES-256) in the "Send" dialog
+    "pyzipper>=0.3.6,<0.4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "httpx>=0.27",
+]
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["hutkeeper*"]
+
+[tool.setuptools.package-data]
+# styles, scripts and the logo
+hutkeeper = ["static/*", "static/ui/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,27 @@
+# Claude Code Remote Control for the project %i. Installed by install.sh (a
+# copy), switched on and off by Hutkeeper: systemctl --user enable --now hutkeeper-rc@<project>
+[Unit]
+Description=Claude Remote Control for project %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=forking
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# HUTKEEPER_ROOT, if the projects are not in ~/Projects
+EnvironmentFile=-%h/.config/hutkeeper/config.env
+# Claude's time zone, set in Hutkeeper (Admin); missing file = the machine's zone
+EnvironmentFile=-%h/.config/hutkeeper/claude.env
+# remote-control needs a terminal: it runs in a tmux server of its own (-L).
+ExecStart=/bin/sh -c 'cd "$${HUTKEEPER_ROOT:-$$HOME/Projects}/%i" && exec tmux -L rc-%i new-session -d -s rc-%i "claude remote-control --name %i --no-create-session-in-dir"'
+# Stop with Ctrl-C and wait: killed hard, Claude does not sign off and the
+# folder stays "already served" for a few minutes.
+ExecStop=/bin/sh -c 'tmux -L rc-%i send-keys -t rc-%i C-c; while tmux -L rc-%i has-session 2>/dev/null; do sleep 1; done'
+# Claude archives its sessions in the app as it signs off - note that it was
+# this machine, not you (hutkeeper-stopped)
+ExecStopPost=-%h/.local/lib/hutkeeper/hutkeeper-stopped %i
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target

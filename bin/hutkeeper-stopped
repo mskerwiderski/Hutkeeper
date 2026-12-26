@@ -1,0 +1,8 @@
+#!/bin/sh
+# Notes a stop of hutkeeper-rc@<project> or hutkeeper-resume@<project>:<id> for
+# Hutkeeper (ExecStopPost, instance as $1). Claude archives its sessions in the
+# app whenever it signs off - a restart, Stop, a reboot - exactly as when you
+# archive one there; with this note Hutkeeper tells the two apart
+# (hutkeeper/projects.py, "Active, Archive, Trash").
+d=$HOME/.local/state/hutkeeper
+mkdir -p "$d" && echo "$1 $(date +%s)" >> "$d/stopped"

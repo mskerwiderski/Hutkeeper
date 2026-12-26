@@ -1,0 +1,18 @@
+# Files from outside: the second Hutkeeper process - only Files and the
+# sign-in (outside_web.py). Listens on 127.0.0.1 only; the node of
+# hutkeeper-funnel.service funnels to it. Its access log stays on: who
+# fetched what from out there is in the journal.
+[Unit]
+Description=Hutkeeper - Files from outside (the pages Funnel reaches)
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/lib/hutkeeper/venv/bin/uvicorn hutkeeper.outside_web:app --host 127.0.0.1 --port 8791
+WorkingDirectory=%h
+EnvironmentFile=-%h/.config/hutkeeper/config.env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

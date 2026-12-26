@@ -1,0 +1,17 @@
+# Files from outside: a Tailscale node of its own (hutkeeper-files, tag:funnel),
+# as the user without root - userspace networking, so it touches nothing of
+# the machine's own tailscaled. Its Funnel leads to hutkeeper-outside.service.
+# Installed by install.sh; switched on and off under Admin → Files from outside.
+[Unit]
+Description=Hutkeeper - Tailscale node for Files from outside (Funnel)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStartPre=/usr/bin/mkdir -p %h/.local/share/hutkeeper-funnel
+ExecStart=/usr/sbin/tailscaled --tun=userspace-networking --statedir=%h/.local/share/hutkeeper-funnel --socket=%t/hutkeeper-funnel.sock --port=0
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
