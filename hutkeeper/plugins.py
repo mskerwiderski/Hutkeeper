@@ -26,6 +26,7 @@ class Plugin:
     latest: str             # "" = not found in the marketplace
     enabled: bool
     updated: datetime | None
+    description: str = ""   # one line, "" = the plugin has none
 
     @property
     def outdated(self) -> bool:
@@ -78,6 +79,18 @@ def latest_versions() -> dict[str, str]:
     return out
 
 
+def description(p: dict) -> str:
+    """What a plugin is for, in one line. `p` = its entry in `claude plugin list`:
+    built-in ones carry a summary there, all others say it in their own manifest."""
+    text = p.get("summary")
+    if not text and p.get("installPath"):
+        try:
+            text = json.loads((Path(p["installPath"]) / ".claude-plugin/plugin.json").read_text()).get("description")
+        except (OSError, ValueError, AttributeError):
+            pass
+    return " ".join(text.split()) if isinstance(text, str) else ""
+
+
 def installed() -> list[Plugin]:
     try:
         data = json.loads(projects.run(["claude", "plugin", "list", "--json"], timeout=60))
@@ -90,7 +103,7 @@ def installed() -> list[Plugin]:
         name, _, mp = pid.partition("@")
         out.append(Plugin(id=pid, name=name, marketplace=mp, version=p.get("version", ""),
                           latest=latest.get(pid, ""), enabled=bool(p.get("enabled")),
-                          updated=_date(p.get("lastUpdated"))))
+                          updated=_date(p.get("lastUpdated")), description=description(p)))
     return sorted(out, key=lambda p: p.id)
 
 

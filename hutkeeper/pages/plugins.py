@@ -17,7 +17,8 @@ def plugins_page(request: Request) -> HTMLResponse:
     ps = plugins.installed()
     rows = "".join(
         f'<tr><td class="title"><b>{esc(p.name)}</b>'
-        + ('' if p.enabled else ' <span class="badge muted">disabled</span>') + '</td>'
+        + ('' if p.enabled else ' <span class="badge muted">disabled</span>')
+        + (f'<div class="small muted about">{esc(p.description)}</div>' if p.description else '') + '</td>'
         f'<td class="muted" data-label="Market">{esc(p.marketplace)}</td>'
         f'<td class="mono" data-label="Installed">{esc(p.version)}</td>'
         f'<td class="mono" data-label="Latest">{esc(p.latest or "–")}</td>'

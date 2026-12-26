@@ -99,6 +99,25 @@ def test_latest_versions_from_marketplace_copies(env):
     assert plugins.latest_versions() == {"my-plugin@my-toolkit": "0.5.6"}
 
 
+def test_plugin_descriptions(client, env, monkeypatch):
+    home, _ = env
+    person("v@example.com", "view")
+    d = home / "cache/my-plugin/.claude-plugin"
+    d.mkdir(parents=True)
+    (d / "plugin.json").write_text(json.dumps({"description": "Checks <b>every</b>\n commit"}))
+    broken = home / "cache/broken/.claude-plugin"
+    broken.mkdir(parents=True)
+    (broken / "plugin.json").write_text("[]")
+    monkeypatch.setattr(projects, "run", lambda *a, **k: json.dumps([
+        {"id": "a@builtin", "summary": "Built in"},
+        {"id": "b@m", "installPath": str(d.parent)},
+        {"id": "c@m", "installPath": str(broken.parent)},
+        {"id": "d@m", "installPath": str(home / "gone")}]))
+    assert [p.description for p in plugins.installed()] == ["Built in", "Checks <b>every</b> commit", "", ""]
+    text = client.get("/plugins", headers=as_("v@example.com")).text
+    assert "Checks &lt;b&gt;every&lt;/b&gt; commit" in text and text.count('about">') == 2
+
+
 def test_last_plugin_change():
     t = datetime(2026, 10, 8, tzinfo=timezone.utc)
     ps = [plugins.Plugin("a@m", "a", "m", "1", "1", True, t),
